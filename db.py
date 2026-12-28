@@ -272,6 +272,78 @@ MIGRATIONS: list[list[str]] = [
 ]
 
 
+# v13: shared government, parties, cabinet, fixed terms and recall votes
+MIGRATIONS.append([
+    """CREATE TABLE world_parties (
+        party_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        founder_id INTEGER NOT NULL,
+        platform TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        is_system INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','dissolved'))
+    )""",
+    """CREATE TABLE world_party_members (
+        user_id INTEGER PRIMARY KEY,
+        party_id INTEGER NOT NULL,
+        joined_at INTEGER NOT NULL,
+        FOREIGN KEY(party_id) REFERENCES world_parties(party_id)
+    )""",
+    """INSERT INTO world_parties(name, founder_id, platform, created_at, is_system)
+       VALUES ('حزب کمونیست', 0, 'برنامه‌ریزی ملی، مالکیت عمومی صنایع راهبردی و توسعه علمی', 0, 1)""",
+    """CREATE TABLE world_government_state (
+        state_id INTEGER PRIMARY KEY CHECK(state_id=1),
+        election_opened_at INTEGER NOT NULL DEFAULT 0,
+        election_closes_at INTEGER NOT NULL DEFAULT 0,
+        election_office TEXT NOT NULL DEFAULT '',
+        leader_id INTEGER,
+        term_started_at INTEGER NOT NULL DEFAULT 0,
+        term_ends_at INTEGER NOT NULL DEFAULT 0,
+        recall_target_id INTEGER,
+        recall_opened_at INTEGER NOT NULL DEFAULT 0,
+        recall_closes_at INTEGER NOT NULL DEFAULT 0,
+        recall_used INTEGER NOT NULL DEFAULT 0
+    )""",
+    "INSERT INTO world_government_state(state_id) VALUES (1)",
+    """CREATE TABLE world_leadership_candidates (
+        office_key TEXT NOT NULL CHECK(office_key IN ('president','secretary_general')),
+        user_id INTEGER NOT NULL,
+        party_id INTEGER,
+        manifesto TEXT NOT NULL,
+        nominated_at INTEGER NOT NULL,
+        PRIMARY KEY(office_key,user_id)
+    )""",
+    """CREATE TABLE world_leadership_votes (
+        office_key TEXT NOT NULL CHECK(office_key IN ('president','secretary_general')),
+        voter_id INTEGER NOT NULL,
+        candidate_id INTEGER NOT NULL,
+        voted_at INTEGER NOT NULL,
+        PRIMARY KEY(office_key,voter_id)
+    )""",
+    """CREATE TABLE world_cabinet (
+        portfolio TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        appointed_by INTEGER NOT NULL,
+        appointed_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE world_government_history (
+        term_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        country TEXT NOT NULL,
+        leader_id INTEGER NOT NULL,
+        started_at INTEGER NOT NULL,
+        ends_at INTEGER NOT NULL,
+        ended_at INTEGER NOT NULL DEFAULT 0,
+        end_reason TEXT NOT NULL DEFAULT ''
+    )""",
+    """CREATE TABLE world_recall_votes (
+        voter_id INTEGER PRIMARY KEY,
+        target_id INTEGER NOT NULL,
+        vote TEXT NOT NULL CHECK(vote IN ('yes','no')),
+        voted_at INTEGER NOT NULL
+    )"""
+])
+
+
 # v11: player goods, peer-to-peer market and public treasury
 MIGRATIONS.append([
     """CREATE TABLE world_player_inventory (
@@ -1518,3 +1590,361 @@ class Database:
                 "SELECT tax_percent FROM world_economy_state WHERE state_id=1"
             ).fetchone()
             return row["tax_percent"]
+
+
+    # ---------------- حکومت مشترک فدراسیون / شوروی ----------------
+    GOVERNMENT_PORTFOLIOS = {
+        "economy": "وزیر اقتصاد", "industry": "وزیر صنعت",
+        "science": "وزیر علوم", "infrastructure": "وزیر زیرساخت",
+        "foreign": "وزیر امور خارجه", "interior": "وزیر کشور",
+        "agriculture": "وزیر کشاورزی",
+    }
+
+    def government_country(self, c=None):
+        row = (c or self.conn).execute(
+            "SELECT country FROM world_political_state WHERE state_id=1"
+        ).fetchone()
+        return row["country"] if row else "russia"
+
+    def create_national_party(self, user_id: int, name: str, platform: str, now: int):
+        name = " ".join(name.split()).strip()
+        platform = " ".join(platform.split()).strip()
+        if not 3 <= len(name) <= 32 or not 8 <= len(platform) <= 240:
+            raise GameError("نام حزب باید ۳ تا ۳۲ و برنامه آن ۸ تا ۲۴۰ نویسه باشد.")
+        with self.tx() as c:
+            _player(c, user_id)
+            if self.government_country(c) != "russia":
+                raise GameError("در نظام شوروی امکان تأسیس حزب مستقل وجود ندارد.")
+            count = c.execute(
+                "SELECT COUNT(*) FROM world_parties WHERE is_system=0 AND status='active'"
+            ).fetchone()[0]
+            if count >= 5:
+                raise GameError("ظرفیت پنج حزب فعال فدراسیون تکمیل شده است.")
+            if c.execute("SELECT 1 FROM world_party_members WHERE user_id=?", (user_id,)).fetchone():
+                raise GameError("برای تأسیس یا پیوستن به حزب دیگر، ابتدا عضویت فعلی‌ات را ترک کن.")
+            try:
+                cur = c.execute(
+                    "INSERT INTO world_parties(name,founder_id,platform,created_at) VALUES(?,?,?,?)",
+                    (name, user_id, platform, now)
+                )
+            except sqlite3.IntegrityError:
+                raise GameError("حزبی با این نام از قبل وجود دارد.")
+            c.execute(
+                "INSERT INTO world_party_members(user_id,party_id,joined_at) VALUES(?,?,?)",
+                (user_id, cur.lastrowid, now)
+            )
+            return cur.lastrowid
+
+    def join_national_party(self, user_id: int, party_id: int, now: int):
+        with self.tx() as c:
+            _player(c, user_id)
+            country = self.government_country(c)
+            party = c.execute(
+                "SELECT * FROM world_parties WHERE party_id=? AND status='active'", (party_id,)
+            ).fetchone()
+            if party is None:
+                raise GameError("حزب فعالی با این شناسه پیدا نشد.")
+            if country == "ussr" and not party["is_system"]:
+                raise GameError("در شوروی فقط عضویت در حزب کمونیست امکان‌پذیر است.")
+            if country == "russia" and party["is_system"]:
+                raise GameError("حزب کمونیستِ نظام شوروی در فدراسیون قابل عضویت نیست.")
+            c.execute(
+                """INSERT INTO world_party_members(user_id,party_id,joined_at)
+                   VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+                   party_id=excluded.party_id, joined_at=excluded.joined_at""",
+                (user_id, party_id, now)
+            )
+            return party["name"]
+
+    def leave_national_party(self, user_id: int):
+        with self.tx() as c:
+            if self.government_country(c) == "ussr":
+                raise GameError("عضویت حزب کمونیست در ساختار شوروی برای نامزدی و رأی‌گیری لازم است.")
+            c.execute("DELETE FROM world_party_members WHERE user_id=?", (user_id,))
+
+    def national_parties(self):
+        with self.lock:
+            return [dict(row) for row in self.conn.execute(
+                """SELECT p.party_id,p.name,p.platform,p.is_system,p.founder_id,
+                          COUNT(m.user_id) AS members
+                   FROM world_parties p LEFT JOIN world_party_members m ON m.party_id=p.party_id
+                   WHERE p.status='active' AND p.is_system=0
+                   GROUP BY p.party_id ORDER BY p.party_id"""
+            ).fetchall()]
+
+    def _expire_government(self, c, now: int):
+        state = c.execute("SELECT * FROM world_government_state WHERE state_id=1").fetchone()
+        if state["leader_id"] is not None and state["term_ends_at"] <= now:
+            c.execute(
+                """UPDATE world_government_history SET ended_at=?,end_reason='پایان دوره'
+                   WHERE leader_id=? AND ended_at=0""", (now, state["leader_id"])
+            )
+            c.execute(
+                """UPDATE world_government_state SET leader_id=NULL,term_started_at=0,
+                   term_ends_at=0,recall_target_id=NULL,recall_opened_at=0,
+                   recall_closes_at=0,recall_used=0 WHERE state_id=1"""
+            )
+            c.execute("DELETE FROM world_cabinet")
+            state = c.execute("SELECT * FROM world_government_state WHERE state_id=1").fetchone()
+        return state
+
+    def nominate_government_leader(self, user_id: int, manifesto: str, now: int):
+        manifesto = " ".join(manifesto.split()).strip()
+        if not 12 <= len(manifesto) <= 400:
+            raise GameError("برنامه نامزد باید بین ۱۲ تا ۴۰۰ نویسه باشد.")
+        with self.tx() as c:
+            _player(c, user_id)
+            state = self._expire_government(c, now)
+            if state["election_closes_at"] > now:
+                raise GameError("در حال حاضر انتخابات در جریان است؛ نامزدی جدید پس از پایان آن ممکن می‌شود.")
+            country = self.government_country(c)
+            office = "secretary_general" if country == "ussr" else "president"
+            member = c.execute(
+                """SELECT p.party_id,p.is_system FROM world_party_members m
+                   JOIN world_parties p ON p.party_id=m.party_id
+                   WHERE m.user_id=? AND p.status='active'""", (user_id,)
+            ).fetchone()
+            if member is None:
+                raise GameError("برای نامزدی باید ابتدا عضو یکی از احزاب مجاز شوی.")
+            if country == "ussr" and not member["is_system"]:
+                raise GameError("نامزدی دبیرکلی فقط برای اعضای حزب کمونیست مجاز است.")
+            if country == "russia" and member["is_system"]:
+                raise GameError("در فدراسیون باید عضو یکی از احزاب فدرال باشی.")
+            c.execute(
+                """INSERT INTO world_leadership_candidates
+                   (office_key,user_id,party_id,manifesto,nominated_at) VALUES(?,?,?,?,?)
+                   ON CONFLICT(office_key,user_id) DO UPDATE SET
+                   party_id=excluded.party_id,manifesto=excluded.manifesto,
+                   nominated_at=excluded.nominated_at""",
+                (office, user_id, member["party_id"], manifesto, now)
+            )
+            return office
+
+    def start_government_election(self, now: int, duration: int = 172800):
+        with self.tx() as c:
+            state = self._expire_government(c, now)
+            if state["election_closes_at"] > now:
+                raise GameError("انتخابات در حال برگزاری است.")
+            if state["leader_id"] is not None:
+                raise GameError("تا پایان دوره رهبر فعلی، انتخابات عادی برگزار نمی‌شود.")
+            office = "secretary_general" if self.government_country(c) == "ussr" else "president"
+            count = c.execute(
+                "SELECT COUNT(*) FROM world_leadership_candidates WHERE office_key=?", (office,)
+            ).fetchone()[0]
+            if count < 1:
+                raise GameError("هنوز نامزدی ثبت نشده است.")
+            c.execute("DELETE FROM world_leadership_votes WHERE office_key=?", (office,))
+            c.execute(
+                """UPDATE world_government_state SET election_opened_at=?,
+                   election_closes_at=?,election_office=? WHERE state_id=1""",
+                (now, now + duration, office)
+            )
+            return office, now + duration
+
+    def vote_government_leader(self, voter_id: int, candidate_id: int, now: int):
+        with self.tx() as c:
+            _player(c, voter_id)
+            state = self._expire_government(c, now)
+            if not state["election_opened_at"] or state["election_closes_at"] <= now:
+                raise GameError("اکنون انتخابات رهبری فعالی وجود ندارد.")
+            office = state["election_office"]
+            if office == "secretary_general":
+                member = c.execute(
+                    """SELECT 1 FROM world_party_members m JOIN world_parties p
+                       ON p.party_id=m.party_id WHERE m.user_id=? AND p.is_system=1
+                       AND p.status='active'""", (voter_id,)
+                ).fetchone()
+                if member is None:
+                    raise GameError("در انتخابات دبیرکل فقط اعضای حزب کمونیست حق رأی دارند.")
+            candidate = c.execute(
+                "SELECT 1 FROM world_leadership_candidates WHERE office_key=? AND user_id=?",
+                (office, candidate_id)
+            ).fetchone()
+            if candidate is None:
+                raise GameError("این فرد نامزد انتخابات جاری نیست.")
+            if voter_id == candidate_id:
+                raise GameError("رأی به خود مجاز نیست.")
+            c.execute(
+                """INSERT INTO world_leadership_votes(office_key,voter_id,candidate_id,voted_at)
+                   VALUES(?,?,?,?) ON CONFLICT(office_key,voter_id) DO UPDATE SET
+                   candidate_id=excluded.candidate_id,voted_at=excluded.voted_at""",
+                (office, voter_id, candidate_id, now)
+            )
+            return self._government_vote_counts(c, office)
+
+    def _government_vote_counts(self, c, office):
+        return [dict(row) for row in c.execute(
+            """SELECT v.candidate_id,COUNT(*) AS votes,p.full_name,p.username
+               FROM world_leadership_votes v JOIN players p ON p.user_id=v.candidate_id
+               WHERE v.office_key=? GROUP BY v.candidate_id
+               ORDER BY votes DESC,v.candidate_id ASC""", (office,)
+        ).fetchall()]
+
+    def government_election_results(self, now: int):
+        with self.tx() as c:
+            state = self._expire_government(c, now)
+            if not state["election_opened_at"]:
+                return None, []
+            office = state["election_office"]
+            counts = self._government_vote_counts(c, office)
+            if state["election_closes_at"] > now:
+                return {"open": True, "closes_at": state["election_closes_at"], "office": office}, counts
+            if counts:
+                winner = counts[0]
+                term_end = now + 14 * 86400
+                country = self.government_country(c)
+                c.execute(
+                    """UPDATE world_government_history SET ended_at=?,end_reason='انتخاب رهبر جدید'
+                       WHERE ended_at=0""", (now,)
+                )
+                c.execute(
+                    """INSERT INTO world_government_history(country,leader_id,started_at,ends_at)
+                       VALUES(?,?,?,?)""",
+                    (country, winner["candidate_id"], now, term_end)
+                )
+                c.execute(
+                    """UPDATE world_government_state SET leader_id=?,term_started_at=?,
+                       term_ends_at=?,election_opened_at=0,election_closes_at=0,
+                       election_office='',recall_target_id=NULL,recall_opened_at=0,
+                       recall_closes_at=0,recall_used=0 WHERE state_id=1""",
+                    (winner["candidate_id"], now, term_end)
+                )
+                c.execute("DELETE FROM world_cabinet")
+            else:
+                c.execute(
+                    """UPDATE world_government_state SET election_opened_at=0,
+                       election_closes_at=0,election_office='' WHERE state_id=1"""
+                )
+            c.execute("DELETE FROM world_leadership_candidates WHERE office_key=?", (office,))
+            c.execute("DELETE FROM world_leadership_votes WHERE office_key=?", (office,))
+            return {"open": False, "winner_id": counts[0]["candidate_id"] if counts else None,
+                    "office": office}, counts
+
+    def appoint_cabinet_member(self, leader_id: int, portfolio: str, member_id: int, now: int):
+        if portfolio not in self.GOVERNMENT_PORTFOLIOS:
+            raise GameError("سمت وزارتخانه معتبر نیست.")
+        with self.tx() as c:
+            state = self._expire_government(c, now)
+            if state["leader_id"] != leader_id:
+                raise GameError("فقط رهبر فعلی کشور می‌تواند کابینه را تشکیل دهد.")
+            _player(c, member_id)
+            c.execute(
+                """INSERT INTO world_cabinet(portfolio,user_id,appointed_by,appointed_at)
+                   VALUES(?,?,?,?) ON CONFLICT(portfolio) DO UPDATE SET
+                   user_id=excluded.user_id,appointed_by=excluded.appointed_by,
+                   appointed_at=excluded.appointed_at""",
+                (portfolio, member_id, leader_id, now)
+            )
+            return self.GOVERNMENT_PORTFOLIOS[portfolio]
+
+    def government_status(self, now: int):
+        with self.tx() as c:
+            state = self._expire_government(c, now)
+            leader = None
+            if state["leader_id"] is not None:
+                leader = c.execute(
+                    "SELECT user_id,full_name,username FROM players WHERE user_id=?",
+                    (state["leader_id"],)
+                ).fetchone()
+                leader = dict(leader) if leader else None
+            cabinet = [dict(row) for row in c.execute(
+                """SELECT b.portfolio,b.user_id,p.full_name,p.username
+                   FROM world_cabinet b LEFT JOIN players p ON p.user_id=b.user_id
+                   ORDER BY b.portfolio"""
+            ).fetchall()]
+            return dict(state), leader, cabinet, self.government_country(c)
+
+    def start_leader_recall(self, requester_id: int, now: int, duration: int = 86400):
+        with self.tx() as c:
+            _player(c, requester_id)
+            state = self._expire_government(c, now)
+            if state["leader_id"] is None:
+                raise GameError("در حال حاضر رهبر فعالی برای استیضاح وجود ندارد.")
+            if state["recall_used"]:
+                raise GameError("در این دوره قبلاً یک رأی استیضاح برگزار شده است.")
+            if state["recall_closes_at"] > now:
+                raise GameError("رأی استیضاح هم‌اکنون در جریان است.")
+            c.execute("DELETE FROM world_recall_votes")
+            c.execute(
+                """UPDATE world_government_state SET recall_target_id=?,recall_opened_at=?,
+                   recall_closes_at=? WHERE state_id=1""",
+                (state["leader_id"], now, now + duration)
+            )
+            return state["leader_id"], now + duration
+
+    def vote_leader_recall(self, voter_id: int, vote: str, now: int):
+        if vote not in {"yes","no"}:
+            raise GameError("رأی باید موافق یا مخالف باشد.")
+        with self.tx() as c:
+            _player(c, voter_id)
+            state = self._expire_government(c, now)
+            if not state["recall_target_id"] or state["recall_closes_at"] <= now:
+                raise GameError("رأی استیضاح فعالی وجود ندارد.")
+            if self.government_country(c) == "ussr":
+                member = c.execute(
+                    """SELECT 1 FROM world_party_members m JOIN world_parties p
+                       ON p.party_id=m.party_id WHERE m.user_id=? AND p.is_system=1""",
+                    (voter_id,)
+                ).fetchone()
+                if member is None:
+                    raise GameError("در شوروی فقط اعضای حزب کمونیست در رأی استیضاح شرکت می‌کنند.")
+            c.execute(
+                """INSERT INTO world_recall_votes(voter_id,target_id,vote,voted_at)
+                   VALUES(?,?,?,?) ON CONFLICT(voter_id) DO UPDATE SET
+                   target_id=excluded.target_id,vote=excluded.vote,voted_at=excluded.voted_at""",
+                (voter_id, state["recall_target_id"], vote, now)
+            )
+            row = c.execute(
+                "SELECT SUM(vote='yes') AS yes_count,SUM(vote='no') AS no_count FROM world_recall_votes WHERE target_id=?",
+                (state["recall_target_id"],)
+            ).fetchone()
+            return row["yes_count"] or 0, row["no_count"] or 0
+
+    def resolve_leader_recall(self, now: int):
+        with self.tx() as c:
+            state = self._expire_government(c, now)
+            if not state["recall_target_id"]:
+                return None
+            if state["recall_closes_at"] > now:
+                return {"open": True}
+            if self.government_country(c) == "ussr":
+                electorate = c.execute(
+                    """SELECT COUNT(*) FROM world_party_members m JOIN world_parties p
+                       ON p.party_id=m.party_id WHERE p.is_system=1"""
+                ).fetchone()[0]
+            else:
+                electorate = c.execute("SELECT COUNT(*) FROM players").fetchone()[0]
+            votes = c.execute(
+                """SELECT SUM(vote='yes') AS yes_count,SUM(vote='no') AS no_count,
+                   COUNT(*) AS total FROM world_recall_votes WHERE target_id=?""",
+                (state["recall_target_id"],)
+            ).fetchone()
+            yes, no, total = votes["yes_count"] or 0, votes["no_count"] or 0, votes["total"] or 0
+            quorum = max(2, (electorate + 4) // 5) if electorate else 1
+            passed = total >= quorum and yes > no
+            if passed:
+                c.execute(
+                    """UPDATE world_government_history SET ended_at=?,end_reason='استیضاح موفق'
+                       WHERE leader_id=? AND ended_at=0""", (now, state["recall_target_id"])
+                )
+                c.execute("DELETE FROM world_cabinet")
+                c.execute(
+                    """UPDATE world_government_state SET leader_id=NULL,term_started_at=0,
+                       term_ends_at=0,election_opened_at=0,election_closes_at=0,
+                       election_office='',recall_used=1,recall_target_id=NULL,
+                       recall_opened_at=0,recall_closes_at=0 WHERE state_id=1"""
+                )
+            else:
+                c.execute(
+                    """UPDATE world_government_state SET recall_used=1,recall_target_id=NULL,
+                       recall_opened_at=0,recall_closes_at=0 WHERE state_id=1"""
+                )
+            return {"open":False,"passed":passed,"yes":yes,"no":no,"total":total,"quorum":quorum}
+
+    def government_history(self, limit: int = 10):
+        with self.lock:
+            return [dict(row) for row in self.conn.execute(
+                """SELECT h.*,p.full_name,p.username FROM world_government_history h
+                   LEFT JOIN players p ON p.user_id=h.leader_id
+                   ORDER BY h.term_id DESC LIMIT ?""", (limit,)
+            ).fetchall()]
