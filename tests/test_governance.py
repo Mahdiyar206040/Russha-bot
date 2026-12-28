@@ -16,10 +16,37 @@ class GovernmentTests(unittest.TestCase):
         self.db = Database(os.path.join(self.temp.name, "government.sqlite3"))
         for uid in (11, 22, 33, 44, 55, 66):
             self.db.touch(uid, f"user{uid}", f"User {uid}", -100)
+        # Fixture citizens meet the candidacy baseline; focused tests verify blocks.
+        self.db.conn.execute("UPDATE players SET created_at=0, reputation=30")
+        self.db.conn.executemany(
+            """INSERT INTO world_national_contributions
+               (user_id,last_contributed_at,contributions) VALUES(?,?,?)""",
+            [(uid, 0, 5) for uid in (11, 22, 33, 44, 55, 66)]
+        )
 
     def tearDown(self):
         self.db.conn.close()
         self.temp.cleanup()
+
+    def test_leadership_candidacy_requires_age_reputation_and_civic_activity(self):
+        self.db.conn.execute("UPDATE players SET created_at=150, reputation=10 WHERE user_id=66")
+        self.db.conn.execute(
+            "UPDATE world_national_contributions SET contributions=1 WHERE user_id=66"
+        )
+        self.db.create_national_party(66, "حزب شهروند", "برنامه توسعه علمی و صنعتی کشور", 200)
+        status = self.db.government_candidacy_status(66, 200 + 86400)
+        self.assertFalse(status["eligible"])
+        self.assertEqual(status["account_days"], 1)
+        self.assertEqual(status["reputation"], 10)
+        self.assertEqual(status["activity_count"], 1)
+        with self.assertRaises(GameError):
+            self.db.nominate_government_leader(66, "برنامه توسعه علمی و صنعتی کشور", 200 + 86400)
+
+    def test_candidacy_status_accepts_qualified_federation_citizen(self):
+        self.db.create_national_party(11, "حزب شهروندان", "برنامه توسعه علمی و صنعتی کشور", 100)
+        status = self.db.government_candidacy_status(11, 8 * 86400)
+        self.assertTrue(status["eligible"])
+        self.assertEqual(status["party_name"], "حزب شهروندان")
 
     def test_federation_parties_and_presidential_election(self):
         party = self.db.create_national_party(11, "حزب توسعه", "برنامه توسعه اقتصادی و علمی کشور", 100)
