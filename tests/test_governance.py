@@ -7,6 +7,7 @@ os.environ.setdefault("BOT_TOKEN", "test-token")
 
 from db import Database
 from errors import GameError
+import features  # noqa: F401
 
 
 class GovernmentTests(unittest.TestCase):
