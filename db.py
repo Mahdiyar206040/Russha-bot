@@ -202,6 +202,38 @@ MIGRATIONS: list[list[str]] = [
            (2, 'شبکه راه‌آهن', 'توسعه اتصال شهرها و زیرساخت حمل‌ونقل', 40),
            (3, 'مرکز فناوری', 'پشتیبانی از نوآوری و پروژه‌های علمی', 35)"""
     ],
+    # v9: country-specific technology trees and peaceful space research
+    [
+        """CREATE TABLE world_technology_progress (
+            country TEXT NOT NULL CHECK(country IN ('russia', 'ussr')),
+            technology_key TEXT NOT NULL,
+            progress INTEGER NOT NULL DEFAULT 0,
+            completed_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (country, technology_key)
+        )""",
+        """CREATE TABLE world_technology_contributions (
+            country TEXT NOT NULL,
+            technology_key TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            last_contributed_at INTEGER NOT NULL,
+            contributions INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (country, technology_key, user_id)
+        )""",
+        """CREATE TABLE world_space_program (
+            country TEXT PRIMARY KEY CHECK(country IN ('russia', 'ussr')),
+            stage INTEGER NOT NULL DEFAULT 0,
+            progress INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        )""",
+        """CREATE TABLE world_space_contributions (
+            country TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            last_contributed_at INTEGER NOT NULL,
+            contributions INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (country, user_id)
+        )""",
+        "INSERT OR IGNORE INTO world_space_program (country) VALUES ('russia'), ('ussr')"
+    ],
 ]
 
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
@@ -899,3 +931,157 @@ class Database:
                 "SELECT * FROM world_national_projects WHERE project_id=?", (project_id,)
             ).fetchone()
             return dict(updated), completed
+
+
+    # ---------------- علم، فناوری و برنامه فضایی ----------------
+    def technology_catalog(self, country: str):
+        if country not in {"russia", "ussr"}:
+            raise GameError("مسیر فناوری کشور معتبر نیست.")
+        if country == "ussr":
+            catalog = [
+                ("collective_science", "شبکه پژوهشگاه‌های سراسری", 10, None,
+                 "ایجاد همکاری میان مراکز علمی کشور"),
+                ("industrial_engineering", "مهندسی و صنعت پیشرفته", 20, "collective_science",
+                 "ارتقای توان مهندسی و تولید صنعتی"),
+                ("space_science", "علوم فضایی شوروی", 30, "industrial_engineering",
+                 "فراهم‌کردن پیش‌نیاز برنامه فضایی ملی"),
+            ]
+        else:
+            catalog = [
+                ("private_innovation", "شبکه نوآوری فدرال", 10, None,
+                 "پشتیبانی از پژوهشگران و شرکت‌های نوآور"),
+                ("advanced_engineering", "مهندسی پیشرفته", 20, "private_innovation",
+                 "توسعه فناوری‌های مهندسی و زیرساختی"),
+                ("orbital_research", "پژوهش مداری", 30, "advanced_engineering",
+                 "فراهم‌کردن پیش‌نیاز برنامه فضایی رقابتی"),
+            ]
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT technology_key, progress, completed_at FROM world_technology_progress WHERE country=?",
+                (country,)
+            ).fetchall()
+        progress = {row["technology_key"]: dict(row) for row in rows}
+        return [
+            {"key": key, "name": name, "target": target, "requires": requires,
+             "description": description, "progress": progress.get(key, {}).get("progress", 0),
+             "completed": bool(progress.get(key, {}).get("completed_at", 0))}
+            for key, name, target, requires, description in catalog
+        ]
+
+    def contribute_research(self, user_id: int, technology_key: str, now: int,
+                            cooldown: int = 86400):
+        with self.tx() as c:
+            _player(c, user_id)
+            country = c.execute(
+                "SELECT country FROM world_political_state WHERE state_id=1"
+            ).fetchone()["country"]
+            catalog = {item["key"]: item for item in self.technology_catalog(country)}
+            tech = catalog.get(technology_key)
+            if tech is None:
+                raise GameError("این فناوری در مسیر علمی کشور فعلی وجود ندارد.")
+            if tech["completed"]:
+                raise GameError("این فناوری قبلاً تکمیل شده است.")
+            if tech["requires"]:
+                prereq = c.execute(
+                    """SELECT completed_at FROM world_technology_progress
+                       WHERE country=? AND technology_key=?""",
+                    (country, tech["requires"])
+                ).fetchone()
+                if prereq is None or not prereq["completed_at"]:
+                    raise GameError("ابتدا باید فناوری پیش‌نیاز را تکمیل کنید.")
+            previous = c.execute(
+                """SELECT last_contributed_at FROM world_technology_contributions
+                   WHERE country=? AND technology_key=? AND user_id=?""",
+                (country, technology_key, user_id)
+            ).fetchone()
+            if previous and previous["last_contributed_at"] + cooldown > now:
+                remaining = previous["last_contributed_at"] + cooldown - now
+                raise GameError(f"پژوهش بعدی تو تا {remaining // 3600} ساعت و {(remaining % 3600) // 60} دقیقه دیگر ممکن است.")
+            c.execute(
+                """INSERT INTO world_technology_contributions
+                   (country, technology_key, user_id, last_contributed_at, contributions)
+                   VALUES (?, ?, ?, ?, 1)
+                   ON CONFLICT(country, technology_key, user_id) DO UPDATE SET
+                   last_contributed_at=excluded.last_contributed_at,
+                   contributions=world_technology_contributions.contributions+1""",
+                (country, technology_key, user_id, now)
+            )
+            c.execute(
+                """INSERT INTO world_technology_progress
+                   (country, technology_key, progress, completed_at)
+                   VALUES (?, ?, 1, 0)
+                   ON CONFLICT(country, technology_key) DO UPDATE SET
+                   progress=world_technology_progress.progress+1""",
+                (country, technology_key)
+            )
+            current = c.execute(
+                """SELECT progress FROM world_technology_progress
+                   WHERE country=? AND technology_key=?""", (country, technology_key)
+            ).fetchone()["progress"]
+            completed = current >= tech["target"]
+            if completed:
+                c.execute(
+                    """UPDATE world_technology_progress SET progress=?, completed_at=?
+                       WHERE country=? AND technology_key=?""",
+                    (tech["target"], now, country, technology_key)
+                )
+                c.execute(
+                    "UPDATE world_national_state SET science=science+10, updated_at=? WHERE state_id=1",
+                    (now,)
+                )
+            return country, tech["name"], min(current, tech["target"]), tech["target"], completed
+
+    def space_program_status(self):
+        with self.lock:
+            country = self.conn.execute(
+                "SELECT country FROM world_political_state WHERE state_id=1"
+            ).fetchone()["country"]
+            row = self.conn.execute(
+                "SELECT * FROM world_space_program WHERE country=?", (country,)
+            ).fetchone()
+            return country, dict(row)
+
+    def contribute_space_program(self, user_id: int, now: int, cooldown: int = 86400):
+        with self.tx() as c:
+            _player(c, user_id)
+            country = c.execute(
+                "SELECT country FROM world_political_state WHERE state_id=1"
+            ).fetchone()["country"]
+            final_tech = "space_science" if country == "ussr" else "orbital_research"
+            unlocked = c.execute(
+                """SELECT completed_at FROM world_technology_progress
+                   WHERE country=? AND technology_key=?""", (country, final_tech)
+            ).fetchone()
+            if unlocked is None or not unlocked["completed_at"]:
+                raise GameError("ابتدا باید آخرین فناوری درخت علمی کشور را تکمیل کنید.")
+            program = c.execute(
+                "SELECT * FROM world_space_program WHERE country=?", (country,)
+            ).fetchone()
+            if program["stage"] >= 3:
+                raise GameError("برنامه فضایی کشور با موفقیت به پایان رسیده است.")
+            previous = c.execute(
+                """SELECT last_contributed_at FROM world_space_contributions
+                   WHERE country=? AND user_id=?""", (country, user_id)
+            ).fetchone()
+            if previous and previous["last_contributed_at"] + cooldown > now:
+                remaining = previous["last_contributed_at"] + cooldown - now
+                raise GameError(f"مشارکت بعدی تا {remaining // 3600} ساعت و {(remaining % 3600) // 60} دقیقه دیگر ممکن است.")
+            c.execute(
+                """INSERT INTO world_space_contributions
+                   (country, user_id, last_contributed_at, contributions)
+                   VALUES (?, ?, ?, 1)
+                   ON CONFLICT(country, user_id) DO UPDATE SET
+                   last_contributed_at=excluded.last_contributed_at,
+                   contributions=world_space_contributions.contributions+1""",
+                (country, user_id, now)
+            )
+            progress = program["progress"] + 1
+            stage = program["stage"]
+            if progress >= 10:
+                stage += 1
+                progress = 0
+            c.execute(
+                """UPDATE world_space_program SET stage=?, progress=?, updated_at=?
+                   WHERE country=?""", (stage, progress, now, country)
+            )
+            return country, stage, progress, stage >= 3
