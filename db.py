@@ -234,6 +234,41 @@ MIGRATIONS: list[list[str]] = [
         )""",
         "INSERT OR IGNORE INTO world_space_program (country) VALUES ('russia'), ('ussr')"
     ],
+    # v10: national media, citizen reputation and daily missions
+    [
+        "ALTER TABLE players ADD COLUMN reputation INTEGER NOT NULL DEFAULT 0",
+        """CREATE TABLE world_media_posts (
+            post_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            country TEXT NOT NULL CHECK(country IN ('russia', 'ussr')),
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            applause INTEGER NOT NULL DEFAULT 0
+        )""",
+        """CREATE TABLE world_media_reactions (
+            post_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (post_id, user_id),
+            FOREIGN KEY (post_id) REFERENCES world_media_posts(post_id)
+        )""",
+        "CREATE INDEX idx_world_media_created ON world_media_posts(created_at DESC)",
+        """CREATE TABLE world_daily_activity (
+            user_id INTEGER NOT NULL,
+            day_key INTEGER NOT NULL,
+            activity_key TEXT NOT NULL,
+            amount INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (user_id, day_key, activity_key)
+        )""",
+        """CREATE TABLE world_daily_mission_claims (
+            user_id INTEGER NOT NULL,
+            day_key INTEGER NOT NULL,
+            mission_key TEXT NOT NULL,
+            claimed_at INTEGER NOT NULL,
+            PRIMARY KEY (user_id, day_key, mission_key)
+        )"""
+    ],
 ]
 
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
@@ -1085,3 +1120,150 @@ class Database:
                    WHERE country=?""", (stage, progress, now, country)
             )
             return country, stage, progress, stage >= 3
+
+    # ---------------- رسانه ملی، شهرت و مأموریت‌های روزانه ----------------
+    @staticmethod
+    def _record_daily_activity(c, user_id: int, now: int, activity_key: str, amount: int = 1):
+        day_key = now // 86400
+        c.execute(
+            """INSERT INTO world_daily_activity (user_id, day_key, activity_key, amount)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(user_id, day_key, activity_key) DO UPDATE SET
+               amount=world_daily_activity.amount+excluded.amount""",
+            (user_id, day_key, activity_key, amount)
+        )
+
+    def publish_media(self, user_id: int, title: str, body: str, now: int):
+        title = " ".join(title.split()).strip()
+        body = " ".join(body.split()).strip()
+        if not 5 <= len(title) <= 80:
+            raise GameError("عنوان مطلب باید بین ۵ تا ۸۰ نویسه باشد.")
+        if not 20 <= len(body) <= 700:
+            raise GameError("متن مطلب باید بین ۲۰ تا ۷۰۰ نویسه باشد.")
+        with self.tx() as c:
+            _player(c, user_id)
+            country = c.execute(
+                "SELECT country FROM world_political_state WHERE state_id=1"
+            ).fetchone()["country"]
+            day_key = now // 86400
+            exists = c.execute(
+                "SELECT 1 FROM world_media_posts WHERE user_id=? AND created_at/86400=?",
+                (user_id, day_key)
+            ).fetchone()
+            if exists:
+                raise GameError("هر شهروند روزانه فقط یک مطلب در روزنامه ملی منتشر می‌کند.")
+            cur = c.execute(
+                """INSERT INTO world_media_posts
+                   (user_id, country, title, body, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (user_id, country, title, body, now)
+            )
+            c.execute("UPDATE players SET reputation=reputation+2 WHERE user_id=?", (user_id,))
+            self._record_daily_activity(c, user_id, now, "publish")
+            return cur.lastrowid
+
+    def latest_media_posts(self, limit: int = 10):
+        with self.lock:
+            rows = self.conn.execute(
+                """SELECT m.*, p.username, p.full_name
+                   FROM world_media_posts m JOIN players p ON p.user_id=m.user_id
+                   ORDER BY m.post_id DESC LIMIT ?""", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def react_to_media(self, user_id: int, post_id: int, now: int):
+        with self.tx() as c:
+            _player(c, user_id)
+            post = c.execute(
+                "SELECT user_id FROM world_media_posts WHERE post_id=?", (post_id,)
+            ).fetchone()
+            if post is None:
+                raise GameError("مطلبی با این شناسه پیدا نشد.")
+            if post["user_id"] == user_id:
+                raise GameError("نمی‌توانی مطلب خودت را تأیید کنی.")
+            try:
+                c.execute(
+                    "INSERT INTO world_media_reactions (post_id, user_id, created_at) VALUES (?, ?, ?)",
+                    (post_id, user_id, now)
+                )
+            except sqlite3.IntegrityError:
+                raise GameError("قبلاً این مطلب را تأیید کرده‌ای.")
+            c.execute("UPDATE world_media_posts SET applause=applause+1 WHERE post_id=?", (post_id,))
+            c.execute("UPDATE players SET reputation=reputation+1 WHERE user_id=?", (post["user_id"],))
+            self._record_daily_activity(c, user_id, now, "react")
+            return c.execute(
+                "SELECT applause FROM world_media_posts WHERE post_id=?", (post_id,)
+            ).fetchone()["applause"]
+
+    def citizen_profile(self, user_id: int):
+        with self.lock:
+            row = self.conn.execute(
+                """SELECT user_id, username, full_name, reputation,
+                          (SELECT COUNT(*) FROM world_media_posts m WHERE m.user_id=p.user_id) AS posts
+                   FROM players p WHERE user_id=?""", (user_id,)
+            ).fetchone()
+            if row is None:
+                raise GameError("کاربر پیدا نشد.")
+            return dict(row)
+
+    def daily_missions(self, user_id: int, now: int):
+        with self.lock:
+            _player(self.conn, user_id)
+            day_key = now // 86400
+            activity = {
+                row["activity_key"]: row["amount"]
+                for row in self.conn.execute(
+                    "SELECT activity_key, amount FROM world_daily_activity WHERE user_id=? AND day_key=?",
+                    (user_id, day_key)
+                ).fetchall()
+            }
+            claimed = {
+                row["mission_key"] for row in self.conn.execute(
+                    "SELECT mission_key FROM world_daily_mission_claims WHERE user_id=? AND day_key=?",
+                    (user_id, day_key)
+                ).fetchall()
+            }
+            catalog = [
+                ("publish", "انتشار یک مطلب در روزنامه ملی", 1, 10),
+                ("react", "تأیید دو مطلب شهروندان دیگر", 2, 8),
+                ("project", "مشارکت در یک پروژه ملی", 1, 10),
+            ]
+            return [
+                {"key": key, "title": title, "progress": min(activity.get(key, 0), target),
+                 "target": target, "reward": reward, "claimed": key in claimed}
+                for key, title, target, reward in catalog
+            ]
+
+    def claim_daily_mission(self, user_id: int, mission_key: str, now: int):
+        catalog = {
+            "publish": (1, 10),
+            "react": (2, 8),
+            "project": (1, 10),
+        }
+        if mission_key not in catalog:
+            raise GameError("این مأموریت روزانه معتبر نیست.")
+        target, reward = catalog[mission_key]
+        with self.tx() as c:
+            p = _player(c, user_id)
+            day_key = now // 86400
+            row = c.execute(
+                """SELECT amount FROM world_daily_activity
+                   WHERE user_id=? AND day_key=? AND activity_key=?""",
+                (user_id, day_key, mission_key)
+            ).fetchone()
+            if row is None or row["amount"] < target:
+                raise GameError("هنوز شرط این مأموریت کامل نشده است.")
+            try:
+                c.execute(
+                    """INSERT INTO world_daily_mission_claims
+                       (user_id, day_key, mission_key, claimed_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (user_id, day_key, mission_key, now)
+                )
+            except sqlite3.IntegrityError:
+                raise GameError("پاداش این مأموریت را امروز قبلاً گرفته‌ای.")
+            c.execute(
+                "UPDATE players SET coins=coins+?, reputation=reputation+2 WHERE user_id=?",
+                (reward, user_id)
+            )
+            return reward, p["coins"] + reward
