@@ -28,7 +28,7 @@ async def status(c: Ctx) -> None:
     net = p["coins"] + p["bank_balance"] + p["invested"] - p["debt"]
     lines.append(LINE)
     lines.append(f"💎 دارایی کل: {coins(net)}")
-    lines.append(f"👋 تعداد پریویت: <b>{p['privet_count']}</b>")
+    lines.append(f"🎁 تعداد پریویت: <b>{p['privet_count']}</b>")
     left = p["last_privet_at"] + config.COOLDOWN_SECONDS - now
-    lines.append("✅ <i>الان می‌تونی پریویت بگی</i>" if left <= 0 else f"⏳ <i>{fmt_duration(left)} تا پریویت بعدی</i>")
+    lines.append("🎉 <i>الان می‌تونی پریویت بگی</i>" if left <= 0 else f"⏳ <i>{fmt_duration(left)} تا پریویت بعدی</i>")
     await c.reply("\n".join(lines))
