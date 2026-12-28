@@ -1830,6 +1830,9 @@ class Database:
                 raise GameError("انتخابات کمیته مرکزی فعال نیست.")
             if not c.execute("SELECT 1 FROM world_central_committee_electorate WHERE user_id=?",(voter_id,)).fetchone():
                 raise GameError("در فهرست رأی‌دهندگان واجد شرایط کمیته مرکزی نیستی.")
+            ok, reason = self._voter_eligibility(c,voter_id,now,"ussr")
+            if not ok:
+                raise GameError(reason)
             if voter_id==candidate_id:
                 raise GameError("رأی به خود مجاز نیست.")
             if not c.execute("SELECT 1 FROM world_central_committee_candidates WHERE user_id=?",(candidate_id,)).fetchone():
@@ -1942,6 +1945,9 @@ class Database:
                     + ". برای بررسی جزئیات بنویس «شرایط نامزدی»."
                 )
             member = {"party_id": eligibility["party_id"]}
+            if country == "ussr":
+                if not c.execute("SELECT 1 FROM world_central_committee_members WHERE user_id=?", (user_id,)).fetchone():
+                    raise GameError("در شوروی فقط اعضای منتخب کمیته مرکزی می‌توانند نامزد دبیرکلی شوند.")
             c.execute(
                 """INSERT INTO world_leadership_candidates
                    (office_key,user_id,party_id,manifesto,nominated_at) VALUES(?,?,?,?,?)
