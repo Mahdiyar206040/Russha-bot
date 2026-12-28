@@ -192,5 +192,29 @@ class NationalDashboardTests(unittest.TestCase):
         self.assertEqual((reward, balance), (10, 10))
 
 
+    def test_goods_market_escrow_tax_and_partial_fill(self):
+        self.db.conn.execute("UPDATE players SET coins=1000 WHERE user_id IN (11,22)")
+        cost, stock = self.db.produce_goods(11, "steel", 10)
+        self.assertEqual((cost, stock), (150, 10))
+        listing = self.db.create_market_listing(11, "steel", 8, 30, 1_800_000_000)
+        self.assertEqual(self.db.market_inventory(11)["steel"], 2)
+        key, qty, total, tax, received, remaining = self.db.buy_market_listing(22, listing, 3, 1_800_000_001)
+        self.assertEqual((key, qty, total, tax, received, remaining), ("steel", 3, 90, 2, 88, 5))
+        self.assertEqual(self.db.market_inventory(22)["steel"], 3)
+        self.assertEqual(self.db.get_player(11)["coins"], 1000 - 150 + 88)
+        economy, trades, active = self.db.market_economy_status()
+        self.assertEqual(economy["treasury"], 2)
+        self.assertEqual((trades, active), (1, 1))
+
+    def test_market_rejects_self_purchase_and_restores_cancelled_stock(self):
+        self.db.conn.execute("UPDATE players SET coins=1000 WHERE user_id=11")
+        self.db.produce_goods(11, "grain", 5)
+        listing = self.db.create_market_listing(11, "grain", 4, 10, 1_800_000_000)
+        with self.assertRaises(GameError):
+            self.db.buy_market_listing(11, listing, 1, 1_800_000_001)
+        key, returned = self.db.cancel_market_listing(11, listing)
+        self.assertEqual((key, returned), ("grain", 4))
+        self.assertEqual(self.db.market_inventory(11)["grain"], 5)
+
 if __name__ == "__main__":
     unittest.main()
