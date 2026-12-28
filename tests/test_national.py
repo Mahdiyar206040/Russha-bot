@@ -41,6 +41,26 @@ class NationalDashboardTests(unittest.TestCase):
         self.assertEqual(state["science"], 2)
         self.assertEqual(state["infrastructure"], 1)
 
+
+    def test_national_council_election_and_vote_switch(self):
+        self.db.nominate_national(11, "science", 1_800_000_000)
+        self.db.nominate_national(22, "science", 1_800_000_000)
+        candidates = self.db.national_candidates("science")
+        self.assertEqual(len(candidates), 2)
+        holder, votes = self.db.vote_national(11, "science", 22, 1_800_000_001)
+        self.assertEqual(holder, "Beta")
+        self.assertEqual(votes, 1)
+        holder, votes = self.db.vote_national(11, "science", 11, 1_800_000_002)
+        self.assertEqual(holder, "Alpha")
+        self.assertEqual(votes, 1)
+        state, positions, players = self.db.national_dashboard()
+        self.assertEqual(positions[0]["user_id"], 11)
+        self.assertEqual(positions[0]["votes"], 1)
+
+    def test_non_candidate_cannot_receive_vote(self):
+        with self.assertRaises(GameError):
+            self.db.vote_national(11, "leader", 22, 1_800_000_000)
+
     def test_dashboard_returns_shared_state_and_positions(self):
         state, positions, players = self.db.national_dashboard()
         self.assertEqual(state["total_contributions"], 0)
