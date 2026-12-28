@@ -81,6 +81,60 @@ async def candidacy_requirements(c: Ctx):
             message += "\nدر فدراسیون باید عضو یکی از احزاب فدرال باشی."
     await c.reply(message)
 
+
+@text_command(r"نامزدی کمیته مرکزی (.+)")
+async def nominate_committee(c: Ctx):
+    c.db.nominate_central_committee(c.user.id,c.match.group(1),int(time.time()))
+    await c.reply("نامزدی تو برای عضویت در کمیته مرکزی حزب کمونیست ثبت شد.")
+
+
+@text_command(r"آغاز انتخابات کمیته مرکزی")
+async def start_committee_election(c: Ctx):
+    closes,size=c.db.start_central_committee_election(c.user.id,int(time.time()))
+    await c.reply(f"{head('🏛️','انتخابات کمیته مرکزی آغاز شد')}\nرأی‌دهندگان واجد شرایط: {size}\nمهلت: ۴۸ ساعت\nبرای رأی: «رأی کمیته شناسه»")
+
+
+@text_command(r"رأی کمیته (\d+)")
+async def vote_committee(c: Ctx):
+    rows=c.db.vote_central_committee(c.user.id,int(c.match.group(1)),int(time.time()))
+    lines=[f"▫️ {_person(row)}: {row['votes']} رأی" for row in rows]
+    await c.reply(f"{head('🗳️','رأی کمیته مرکزی ثبت شد')}\n" + ("\n".join(lines) if lines else "هنوز رأیی ثبت نشده است."))
+
+
+@text_command(r"نتیجه انتخابات کمیته مرکزی")
+async def committee_result(c: Ctx):
+    result=c.db.resolve_central_committee_election(int(time.time()))
+    if result is None:
+        await c.reply("انتخابات کمیته مرکزی فعالی وجود ندارد.")
+    elif result["open"]:
+        remaining=max(0,result["closes_at"]-int(time.time()))
+        await c.reply(f"انتخابات کمیته مرکزی در جریان است؛ {remaining//3600} ساعت باقی مانده.")
+    else:
+        await c.reply(f"نتیجه نهایی: {result['elected']} عضو انتخاب شدند. مشارکت: {result['votes']}؛ حدنصاب: {result['quorum']}. اکنون کمیته مرکزی می‌تواند در انتخابات دبیرکل رأی دهد.")
+
+
+@text_command(r"(?:کمیته مرکزی|وضعیت کمیته مرکزی)")
+async def committee_status(c: Ctx):
+    state,members,candidates=c.db.central_committee_status()
+    lines=[f"▫️ {_person(row)} — {row['votes']} رأی" for row in members]
+    text=f"{head('🏛️','کمیته مرکزی حزب کمونیست')}\nاعضای منتخب:\n" + ("\n".join(lines) if lines else "هنوز کمیته‌ای انتخاب نشده است.")
+    if state["closes_at"]>int(time.time()):
+        text+=f"\n\nانتخابات در جریان است؛ پایان: {state['closes_at']}"
+    if candidates:
+        text+="\n\nنامزدهای در انتظار: "+ "، ".join(str(x["user_id"]) for x in candidates)
+    await c.reply(text)
+
+
+@text_command(r"شرایط رأی(?:دهی| دادن)")
+async def voting_requirements(c: Ctx):
+    ok,reason=c.db.voter_eligibility_status(c.user.id,int(time.time()))
+    lines=["• حداقل ۳ روز سابقه شهروندی","• حداقل ۵ امتیاز شهرت","• حداقل ۲ مشارکت ملی"]
+    political,_,_,_=c.db.global_political_status()
+    if political["country"]=="ussr":
+        lines.append("• عضویت فعال در حزب کمونیست")
+    await c.reply(f"{head('🗳️','شرایط رأی‌دهی')}\n" + "\n".join(lines) + ("\n\n✅ واجد شرایط رأی دادن هستی." if ok else "\n\n❌ "+reason))
+
+
 @text_command(r"(?:نامزدی ریاست جمهوری|نامزدی دبیرکل) (.+)")
 async def nominate_leader(c: Ctx):
     office = c.db.nominate_government_leader(c.user.id, c.match.group(1), int(time.time()))
