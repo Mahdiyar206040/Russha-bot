@@ -127,6 +127,24 @@ async def vote_national(c: Ctx) -> None:
     )
 
 
+
+@text_command(r"پیشنهاد سیاست مالیات (\\d+)")
+async def propose_market_tax(c: Ctx) -> None:
+    value = int(c.match.group(1))
+    law_id = c.db.propose_national_policy(c.user.id, "market_tax", value, int(time.time()))
+    await c.reply(
+        f"{head('📜', 'پیشنهاد سیاست اقتصادی ثبت شد')}\\n"
+        f"شناسه: <code>{law_id}</code>\\n"
+        f"مالیات بازار در صورت تصویب به {value}٪ تغییر می‌کند.\\n"
+        f"برای رأی: <b>رأی قانون موافق {law_id}</b> یا <b>رأی قانون مخالف {law_id}</b>"
+    )
+
+
+@text_command(r"(?:مالیات بازار|نرخ مالیات)")
+async def market_tax_status(c: Ctx) -> None:
+    await c.reply(f"🏛️ نرخ فعلی مالیات معاملات بازار: <b>{c.db.current_market_tax()}٪</b>")
+
+
 @text_command(r"پیشنهاد قانون (.+)")
 async def propose_law(c: Ctx) -> None:
     law_id = c.db.propose_national_law(c.user.id, c.match.group(1), int(time.time()))
