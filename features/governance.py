@@ -104,7 +104,10 @@ async def election_status(c: Ctx):
     elif result["open"]:
         await c.reply(f"انتخابات {OFFICE_NAMES[result['office']]} در جریان است؛ پایان در {result['closes_at']} (زمان یونیکس).")
     else:
-        await c.reply("نتیجه انتخابات ثبت شد." if result["winner_id"] else "انتخابات بدون رأی معتبر پایان یافت؛ نامزدی دوباره لازم است.")
+        await c.reply(
+            (f"انتخابات پایان یافت؛ برنده با {result['votes']} رأی انتخاب شد." if result["winner_id"]
+             else f"انتخابات به حدنصاب نرسید یا رأی معتبری نداشت. آرای ثبت‌شده: {result['votes']}؛ حدنصاب: {result['quorum']}. نامزدی دوباره لازم است.")
+        )
 
 
 @text_command(r"انتصاب وزیر (اقتصاد|صنعت|علوم|زیرساخت|خارجه|کشور|کشاورزی) (\d+)")
