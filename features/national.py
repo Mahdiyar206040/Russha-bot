@@ -222,3 +222,79 @@ async def contribute_project(c: Ctx) -> None:
         f"📊 پیشرفت: <b>{project['progress']}/{project['target']}</b>\n"
         f"{result}\n⏳ برای هر پروژه، هر ۲۴ ساعت یک مشارکت."
     )
+
+
+@text_command(r"(?:درخت فناوری|فناوری‌ها|فناوری ها)")
+async def technology_tree(c: Ctx) -> None:
+    political, _, _, _ = c.db.global_political_status()
+    country = political["country"]
+    catalog = c.db.technology_catalog(country)
+    title = "درخت فناوری شوروی 🚩" if country == "ussr" else "درخت فناوری فدراسیون روسیه 🇷🇺"
+    lines = []
+    for index, tech in enumerate(catalog, 1):
+        status = "تکمیل‌شده ✅" if tech["completed"] else f"پیشرفت {tech['progress']}/{tech['target']}"
+        requirement = f" | پیش‌نیاز: {next((item['name'] for item in catalog if item['key'] == tech['requires']), tech['requires'])}" if tech["requires"] else " | فناوری پایه"
+        lines.append(
+            f"<b>{index}. {tech['name']}</b> — {status}{requirement}\n"
+            f"{tech['description']}\n"
+            f"پژوهش: <b>پژوهش فناوری {index}</b>"
+        )
+    await c.reply(f"{head('🔬', title)}\n" + "\n\n".join(lines)
+                  + "\n\nهر شهروند برای هر فناوری هر ۲۴ ساعت یک‌بار می‌تواند پژوهش کند.")
+
+
+@text_command(r"پژوهش فناوری (\d+)")
+async def research_technology(c: Ctx) -> None:
+    political, _, _, _ = c.db.global_political_status()
+    catalog = c.db.technology_catalog(political["country"])
+    index = int(c.match.group(1)) - 1
+    if index < 0 or index >= len(catalog):
+        await c.reply("شماره فناوری معتبر نیست؛ ابتدا «درخت فناوری» را ببین.")
+        return
+    country, name, progress, target, completed = c.db.contribute_research(
+        c.user.id, catalog[index]["key"], int(time.time())
+    )
+    reward = "🎉 فناوری تکمیل شد و ۱۰ امتیاز علمی به کشور افزود!" if completed else "🔬 یک گام به تکمیل فناوری نزدیک‌تر شدیم."
+    await c.reply(
+        f"{head('🧪', 'پژوهش ثبت شد')}\n"
+        f"فناوری: <b>{name}</b>\n"
+        f"پیشرفت: <b>{progress}/{target}</b>\n{reward}\n"
+        "⏳ سهم پژوهش هر فرد برای هر فناوری، هر ۲۴ ساعت است."
+    )
+
+
+@text_command(r"(?:برنامه فضایی|وضعیت برنامه فضایی)")
+async def space_program(c: Ctx) -> None:
+    country, state = c.db.space_program_status()
+    name = "برنامه فضایی شوروی" if country == "ussr" else "برنامه فضایی فدرال"
+    stages = ("پژوهش و طراحی", "آماده‌سازی مأموریت", "پایان موفق برنامه")
+    current = min(state["stage"], 2)
+    if state["stage"] >= 3:
+        detail = "مأموریت فضایی نمادین با موفقیت به پایان رسیده است. 🚀"
+    else:
+        detail = (
+            f"مرحله فعلی: <b>{stages[current]}</b>\n"
+            f"پیشرفت مرحله: <b>{state['progress']}/10</b> مشارکت\n"
+            "برای مشارکت: <b>مشارکت فضایی</b>"
+        )
+    await c.reply(
+        f"{head('🚀', name)}\n"
+        f"مرحله برنامه: <b>{state['stage']}/3</b>\n{detail}\n"
+        "🔒 آغاز برنامه پس از تکمیل آخرین فناوری درخت علمی ممکن است."
+    )
+
+
+@text_command(r"مشارکت فضایی")
+async def contribute_space(c: Ctx) -> None:
+    country, stage, progress, completed = c.db.contribute_space_program(
+        c.user.id, int(time.time())
+    )
+    detail = "🎉 برنامه فضایی به پایان رسید!" if completed else (
+        "🚀 یک مرحله از برنامه فضایی تکمیل شد!" if progress == 0 and stage > 0
+        else "مشارکت علمی تو در برنامه فضایی ثبت شد."
+    )
+    await c.reply(
+        f"{head('🛰️', 'مشارکت فضایی ثبت شد')}\n"
+        f"📊 مرحله: <b>{stage}/3</b> | پیشرفت: <b>{progress}/10</b>\n"
+        f"{detail}\n⏳ هر فرد هر ۲۴ ساعت یک مشارکت فضایی دارد."
+    )
