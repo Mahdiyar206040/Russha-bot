@@ -1799,6 +1799,9 @@ class Database:
         with self.tx() as c:
             if self.government_country(c) != "ussr":
                 raise GameError("کمیته مرکزی فقط در ساختار شوروی فعال است.")
+            election = c.execute("SELECT closes_at FROM world_central_committee_state WHERE state_id=1").fetchone()
+            if election and election["closes_at"] > now:
+                raise GameError("در زمان برگزاری انتخابات، نامزدی کمیته مرکزی بسته است.")
             status = self._government_candidacy_requirements(c,user_id,now,"ussr")
             if not status["eligible"]:
                 raise GameError("شرایط نامزدی کمیته مرکزی کامل نیست: " + "؛ ".join(status["reasons"]))
@@ -1810,6 +1813,9 @@ class Database:
         with self.tx() as c:
             if self.government_country(c) != "ussr":
                 raise GameError("این انتخابات فقط در شوروی برگزار می‌شود.")
+            government = c.execute("SELECT leader_id FROM world_government_state WHERE state_id=1").fetchone()
+            if government and government["leader_id"] is not None:
+                raise GameError("کمیته مرکزی جدید پس از پایان دوره دولت فعلی انتخاب می‌شود.")
             state = c.execute("SELECT * FROM world_central_committee_state WHERE state_id=1").fetchone()
             if state["closes_at"] > now:
                 raise GameError("انتخابات کمیته مرکزی در جریان است.")
