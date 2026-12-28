@@ -962,6 +962,7 @@ class Database:
                     f"UPDATE world_national_state SET {metric}={metric}+10, updated_at=? WHERE state_id=1",
                     (now,)
                 )
+            self._record_daily_activity(c, user_id, now, "project")
             updated = c.execute(
                 "SELECT * FROM world_national_projects WHERE project_id=?", (project_id,)
             ).fetchone()
