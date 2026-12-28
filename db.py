@@ -272,6 +272,54 @@ MIGRATIONS: list[list[str]] = [
 ]
 
 
+# v11: player goods, peer-to-peer market and public treasury
+MIGRATIONS.append([
+    """CREATE TABLE world_player_inventory (
+        user_id INTEGER NOT NULL,
+        good_key TEXT NOT NULL CHECK(good_key IN ('grain','steel','energy','electronics')),
+        quantity INTEGER NOT NULL DEFAULT 0 CHECK(quantity >= 0),
+        PRIMARY KEY (user_id, good_key),
+        FOREIGN KEY (user_id) REFERENCES players(user_id)
+    )""",
+    """CREATE TABLE world_market_listings (
+        listing_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        seller_id INTEGER NOT NULL,
+        good_key TEXT NOT NULL CHECK(good_key IN ('grain','steel','energy','electronics')),
+        quantity INTEGER NOT NULL CHECK(quantity > 0),
+        remaining INTEGER NOT NULL CHECK(remaining >= 0),
+        unit_price INTEGER NOT NULL CHECK(unit_price > 0),
+        created_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','filled','cancelled'))
+    )""",
+    """CREATE TABLE world_market_trades (
+        trade_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        listing_id INTEGER NOT NULL,
+        buyer_id INTEGER NOT NULL,
+        seller_id INTEGER NOT NULL,
+        good_key TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        unit_price INTEGER NOT NULL,
+        tax INTEGER NOT NULL,
+        total INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE world_economy_state (
+        state_id INTEGER PRIMARY KEY CHECK(state_id=1),
+        treasury INTEGER NOT NULL DEFAULT 0,
+        tax_percent INTEGER NOT NULL DEFAULT 3 CHECK(tax_percent BETWEEN 0 AND 15)
+    )""",
+    "INSERT OR IGNORE INTO world_economy_state(state_id) VALUES (1)",
+    "CREATE INDEX idx_market_active ON world_market_listings(status, good_key, created_at DESC)",
+    "CREATE INDEX idx_market_seller ON world_market_listings(seller_id, status)"
+])
+
+
+# v12: executable policy proposals
+MIGRATIONS.append([
+    "ALTER TABLE world_national_laws ADD COLUMN effect_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE world_national_laws ADD COLUMN effect_value INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE world_national_laws ADD COLUMN applied_at INTEGER NOT NULL DEFAULT 0"
+])
 # v13: shared government, parties, cabinet, fixed terms and recall votes
 MIGRATIONS.append([
     """CREATE TABLE world_parties (
@@ -344,54 +392,7 @@ MIGRATIONS.append([
 ])
 
 
-# v11: player goods, peer-to-peer market and public treasury
-MIGRATIONS.append([
-    """CREATE TABLE world_player_inventory (
-        user_id INTEGER NOT NULL,
-        good_key TEXT NOT NULL CHECK(good_key IN ('grain','steel','energy','electronics')),
-        quantity INTEGER NOT NULL DEFAULT 0 CHECK(quantity >= 0),
-        PRIMARY KEY (user_id, good_key),
-        FOREIGN KEY (user_id) REFERENCES players(user_id)
-    )""",
-    """CREATE TABLE world_market_listings (
-        listing_id INTEGER PRIMARY KEY AUTOINCREMENT,
-        seller_id INTEGER NOT NULL,
-        good_key TEXT NOT NULL CHECK(good_key IN ('grain','steel','energy','electronics')),
-        quantity INTEGER NOT NULL CHECK(quantity > 0),
-        remaining INTEGER NOT NULL CHECK(remaining >= 0),
-        unit_price INTEGER NOT NULL CHECK(unit_price > 0),
-        created_at INTEGER NOT NULL,
-        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','filled','cancelled'))
-    )""",
-    """CREATE TABLE world_market_trades (
-        trade_id INTEGER PRIMARY KEY AUTOINCREMENT,
-        listing_id INTEGER NOT NULL,
-        buyer_id INTEGER NOT NULL,
-        seller_id INTEGER NOT NULL,
-        good_key TEXT NOT NULL,
-        quantity INTEGER NOT NULL,
-        unit_price INTEGER NOT NULL,
-        tax INTEGER NOT NULL,
-        total INTEGER NOT NULL,
-        created_at INTEGER NOT NULL
-    )""",
-    """CREATE TABLE world_economy_state (
-        state_id INTEGER PRIMARY KEY CHECK(state_id=1),
-        treasury INTEGER NOT NULL DEFAULT 0,
-        tax_percent INTEGER NOT NULL DEFAULT 3 CHECK(tax_percent BETWEEN 0 AND 15)
-    )""",
-    "INSERT OR IGNORE INTO world_economy_state(state_id) VALUES (1)",
-    "CREATE INDEX idx_market_active ON world_market_listings(status, good_key, created_at DESC)",
-    "CREATE INDEX idx_market_seller ON world_market_listings(seller_id, status)"
-])
 
-
-# v12: executable policy proposals
-MIGRATIONS.append([
-    "ALTER TABLE world_national_laws ADD COLUMN effect_key TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE world_national_laws ADD COLUMN effect_value INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE world_national_laws ADD COLUMN applied_at INTEGER NOT NULL DEFAULT 0"
-])
 
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
 
