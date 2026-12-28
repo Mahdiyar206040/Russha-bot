@@ -1811,6 +1811,7 @@ class Database:
 
     def start_central_committee_election(self, requester_id: int, now: int, duration: int = 172800):
         with self.tx() as c:
+            _player(c, requester_id)
             if self.government_country(c) != "ussr":
                 raise GameError("این انتخابات فقط در شوروی برگزار می‌شود.")
             government = c.execute("SELECT leader_id FROM world_government_state WHERE state_id=1").fetchone()
@@ -1821,8 +1822,8 @@ class Database:
                 raise GameError("انتخابات کمیته مرکزی در جریان است.")
             if state["opened_at"]:
                 raise GameError("ابتدا نتیجه انتخابات قبلی را نهایی کن.")
-            if c.execute("SELECT COUNT(*) FROM world_central_committee_candidates").fetchone()[0] < 1:
-                raise GameError("هنوز نامزد کمیته مرکزی ثبت نشده است.")
+            if c.execute("SELECT COUNT(*) FROM world_central_committee_candidates").fetchone()[0] < 3:
+                raise GameError("برای تشکیل کمیته مرکزی، دست‌کم ۳ نامزد واجد شرایط لازم است.")
             c.execute("DELETE FROM world_central_committee_votes")
             c.execute("DELETE FROM world_central_committee_electorate")
             members = c.execute("SELECT user_id FROM world_party_members WHERE party_id=1").fetchall()
@@ -1871,7 +1872,7 @@ class Database:
             total=sum(x["votes"] for x in votes)
             quorum=max(2,(electorate+4)//5)
             c.execute("DELETE FROM world_central_committee_members")
-            if total>=quorum:
+            if total>=quorum and len(votes)>=3:
                 for row in votes[:5]:
                     c.execute("INSERT INTO world_central_committee_members(user_id,elected_at,votes) VALUES(?,?,?)",
                         (row["candidate_id"],now,row["votes"]))
@@ -1879,8 +1880,9 @@ class Database:
             c.execute("DELETE FROM world_central_committee_candidates")
             c.execute("DELETE FROM world_central_committee_votes")
             c.execute("DELETE FROM world_central_committee_electorate")
-            return {"open":False,"elected":min(5,len(votes)) if total>=quorum else 0,
-                "votes":total,"quorum":quorum,"members":votes[:5] if total>=quorum else []}
+            passed = total>=quorum and len(votes)>=3
+            return {"open":False,"elected":min(5,len(votes)) if passed else 0,
+                "votes":total,"quorum":quorum,"members":votes[:5] if passed else []}
 
     def central_committee_status(self):
         with self.lock:
