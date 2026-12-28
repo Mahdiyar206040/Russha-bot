@@ -46,12 +46,14 @@ class GovernmentTests(unittest.TestCase):
             self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 100)
         self.db.join_national_party(11, 1, 101)
         self.db.join_national_party(22, 1, 101)
+        self.db.join_national_party(33, 1, 101)
         self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 102)
         office, closes = self.db.start_government_election(103, duration=60)
         self.assertEqual(office, "secretary_general")
         with self.assertRaises(GameError):
             self.db.vote_government_leader(33, 11, 104)
         self.db.vote_government_leader(22, 11, 105)
+        self.db.vote_government_leader(33, 11, 106)
         result, _ = self.db.government_election_results(closes)
         self.assertEqual(result["winner_id"], 11)
 
