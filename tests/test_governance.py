@@ -92,6 +92,49 @@ class GovernmentTests(unittest.TestCase):
         state, leader, cabinet, country = self.db.government_status(165)
         self.assertEqual(cabinet[0]["user_id"], 22)
 
+
+    def test_regime_change_resets_leader_and_cabinet_but_preserves_personal_assets(self):
+        self.db.conn.execute("UPDATE players SET coins=777 WHERE user_id=11")
+        self.db.create_national_party(11, "حزب پایدار", "برنامه توسعه علمی و صنعتی کشور", 100)
+        self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
+        self.db.start_government_election(102, duration=60)
+        self.db.vote_government_leader(22, 11, 103)
+        self.db.vote_government_leader(33, 11, 104)
+        self.db.government_election_results(162)
+        self.db.appoint_cabinet_member(11, "economy", 22, 163)
+        self.db.conn.execute(
+            "UPDATE world_political_state SET referendum_closes_at=200 WHERE state_id=1"
+        )
+        self.db.conn.executemany(
+            "INSERT INTO world_political_electorate(user_id) VALUES(?)",
+            [(11,), (22,), (33,), (44,)]
+        )
+        self.db.conn.executemany(
+            "INSERT INTO world_political_votes(user_id,vote,voted_at) VALUES(?,?,?)",
+            [(11, "change", 150), (22, "change", 151), (33, "stay", 152)]
+        )
+        old_country, new_country, *_ = self.db.finalize_global_political_referendum(200)
+        self.assertEqual((old_country, new_country), ("russia", "ussr"))
+        state, leader, cabinet, country = self.db.government_status(201)
+        self.assertEqual(country, "ussr")
+        self.assertIsNone(state["leader_id"])
+        self.assertIsNone(leader)
+        self.assertEqual(cabinet, [])
+        self.assertEqual(self.db.get_player(11)["coins"], 777)
+
+    def test_cabinet_minister_can_submit_report(self):
+        self.db.create_national_party(11, "حزب گزارش", "برنامه توسعه علمی و صنعتی کشور", 100)
+        self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
+        self.db.start_government_election(102, duration=60)
+        self.db.vote_government_leader(22, 11, 103)
+        self.db.vote_government_leader(33, 11, 104)
+        self.db.government_election_results(162)
+        self.db.appoint_cabinet_member(11, "economy", 22, 163)
+        report_id = self.db.submit_ministry_report(22, "گزارش عملکرد وزارت اقتصاد در این دوره", 164)
+        self.assertEqual(report_id, 1)
+        with self.assertRaises(GameError):
+            self.db.submit_ministry_report(44, "گزارش عملکرد وزارت اقتصاد در این دوره", 165)
+
     def test_recall_requires_quorum_and_majority_and_ends_government(self):
         self.db.create_national_party(11, "حزب نو", "برنامه توسعه علمی و صنعتی کشور", 100)
         self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
