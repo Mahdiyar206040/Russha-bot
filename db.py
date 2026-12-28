@@ -836,6 +836,13 @@ class Database:
                 c.execute("DELETE FROM world_government_electorate")
                 c.execute("DELETE FROM world_recall_votes")
                 c.execute("DELETE FROM world_recall_electorate")
+                c.execute("DELETE FROM world_central_committee_votes")
+                c.execute("DELETE FROM world_central_committee_electorate")
+                c.execute("DELETE FROM world_central_committee_candidates")
+                c.execute("DELETE FROM world_central_committee_members")
+                c.execute("UPDATE world_central_committee_state SET opened_at=0,closes_at=0 WHERE state_id=1")
+                if new_country == "russia":
+                    c.execute("DELETE FROM world_party_members WHERE party_id IN (SELECT party_id FROM world_parties WHERE is_system=1)")
                 c.execute("DELETE FROM world_national_positions WHERE position_key='leader'")
             return old_country, new_country, change, stay, quorum, passed, eligible
 
