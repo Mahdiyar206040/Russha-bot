@@ -1979,15 +1979,17 @@ class Database:
                 committee = c.execute("SELECT COUNT(*) FROM world_central_committee_members").fetchone()[0]
                 if committee < 1:
                     raise GameError("ابتدا باید کمیته مرکزی انتخاب شود؛ نامزدهای کمیته مرکزی را ثبت و انتخابات آن را برگزار کن.")
-                c.execute(
-                    """INSERT INTO world_government_electorate(office_key,user_id)
-                       SELECT ?,user_id FROM world_central_committee_members""", (office,)
-                )
+                members = c.execute("SELECT user_id FROM world_central_committee_members").fetchall()
+                for row in members:
+                    ok,_ = self._voter_eligibility(c,row["user_id"],now,"ussr")
+                    if ok:
+                        c.execute("INSERT INTO world_government_electorate(office_key,user_id) VALUES(?,?)",(office,row["user_id"]))
             else:
-                c.execute(
-                    """INSERT INTO world_government_electorate(office_key,user_id)
-                       SELECT ?,user_id FROM players""", (office,)
-                )
+                citizens = c.execute("SELECT user_id FROM players").fetchall()
+                for row in citizens:
+                    ok,_ = self._voter_eligibility(c,row["user_id"],now,"russia")
+                    if ok:
+                        c.execute("INSERT INTO world_government_electorate(office_key,user_id) VALUES(?,?)",(office,row["user_id"]))
             c.execute(
                 """UPDATE world_government_state SET election_opened_at=?,
                    election_closes_at=?,election_office=? WHERE state_id=1""",
@@ -2128,14 +2130,17 @@ class Database:
                 raise GameError("رأی استیضاح هم‌اکنون در جریان است.")
             c.execute("DELETE FROM world_recall_votes")
             c.execute("DELETE FROM world_recall_electorate")
-            if self.government_country(c) == "ussr":
-                c.execute(
-                    """INSERT INTO world_recall_electorate(user_id)
-                       SELECT m.user_id FROM world_party_members m JOIN world_parties p
-                       ON p.party_id=m.party_id WHERE p.is_system=1 AND p.status='active'"""
-                )
+            country = self.government_country(c)
+            if country == "ussr":
+                citizens = c.execute("""SELECT m.user_id FROM world_party_members m
+                    JOIN world_parties p ON p.party_id=m.party_id
+                    WHERE p.is_system=1 AND p.status='active'""").fetchall()
             else:
-                c.execute("INSERT INTO world_recall_electorate(user_id) SELECT user_id FROM players")
+                citizens = c.execute("SELECT user_id FROM players").fetchall()
+            for row in citizens:
+                ok,_ = self._voter_eligibility(c,row["user_id"],now,country)
+                if ok:
+                    c.execute("INSERT INTO world_recall_electorate(user_id) VALUES(?)",(row["user_id"],))
             c.execute(
                 """UPDATE world_government_state SET recall_target_id=?,recall_opened_at=?,
                    recall_closes_at=? WHERE state_id=1""",
