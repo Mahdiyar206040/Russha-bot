@@ -58,6 +58,29 @@ async def leave_party(c: Ctx):
     await c.reply("از حزب خارج شدی.")
 
 
+@text_command(r"(?:شرایط نامزدی|شرایط کاندیداتوری)")
+async def candidacy_requirements(c: Ctx):
+    status = c.db.government_candidacy_status(c.user.id, int(time.time()))
+    political, _, _, _ = c.db.global_political_status()
+    office = "دبیرکل حزب کمونیست" if political["country"] == "ussr" else "رئیس‌جمهور"
+    checks = [
+        ("سابقه شهروندی", f"{status['account_days']}/7 روز", status["account_days"] >= 7),
+        ("شهرت", f"{status['reputation']}/30", status["reputation"] >= 30),
+        ("فعالیت ملی", f"{status['activity_count']}/5", status["activity_count"] >= 5),
+        ("عضویت حزبی", status["party_name"] or "نداری", status["party_name"] is not None),
+    ]
+    lines = [f"{'✅' if ok else '❌'} {label}: <b>{value}</b>" for label, value, ok in checks]
+    message = f"{head('📋','شرایط نامزدی '+office)}\n" + "\n".join(lines)
+    if status["eligible"]:
+        message += "\n\n✅ شرایط اولیه نامزدی را داری."
+    else:
+        message += "\n\nبرای ثبت نامزدی باید موارد ناقص را تکمیل کنی."
+        if political["country"] == "ussr" and status["party_name"] != "حزب کمونیست":
+            message += "\nدر شوروی عضویت حزب کمونیست الزامی است."
+        elif political["country"] == "russia" and status["party_name"] is None:
+            message += "\nدر فدراسیون باید عضو یکی از احزاب فدرال باشی."
+    await c.reply(message)
+
 @text_command(r"(?:نامزدی ریاست جمهوری|نامزدی دبیرکل) (.+)")
 async def nominate_leader(c: Ctx):
     office = c.db.nominate_government_leader(c.user.id, c.match.group(1), int(time.time()))
