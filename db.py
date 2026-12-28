@@ -760,12 +760,17 @@ class Database:
                 raise GameError("همه‌پرسی قبلی پایان یافته؛ ابتدا «نتیجه همه‌پرسی» را اعلام کنید.")
             if state["movement_points"] < required_points:
                 raise GameError(f"برای شروع همه‌پرسی هنوز {required_points - state['movement_points']} مشارکت دیگه لازمه.")
-            members = c.execute("SELECT COUNT(*) FROM players").fetchone()[0]
-            if members < 2:
-                raise GameError("برای همه‌پرسی سراسری حداقل به دو بازیکن ثبت‌شده نیاز داریم.")
+            country = state["country"]
             c.execute("DELETE FROM world_political_votes")
             c.execute("DELETE FROM world_political_electorate")
-            c.execute("INSERT INTO world_political_electorate (user_id) SELECT user_id FROM players")
+            citizens = c.execute("SELECT user_id FROM players").fetchall()
+            for citizen in citizens:
+                eligible, _ = self._voter_eligibility(c, citizen["user_id"], now, country)
+                if eligible:
+                    c.execute("INSERT INTO world_political_electorate(user_id) VALUES(?)", (citizen["user_id"],))
+            members = c.execute("SELECT COUNT(*) FROM world_political_electorate").fetchone()[0]
+            if members < 2:
+                raise GameError("برای همه‌پرسی حداقل دو شهروند واجد شرایط رأی‌دهی لازم است.")
             c.execute(
                 "UPDATE world_political_state SET referendum_opened_at=?, referendum_closes_at=? WHERE state_id=1",
                 (now, now + duration)
@@ -780,7 +785,10 @@ class Database:
             if state is None or state["referendum_closes_at"] <= now:
                 raise GameError("همه‌پرسی سراسری فعالی وجود نداره یا زمانش تموم شده.")
             if c.execute("SELECT 1 FROM world_political_electorate WHERE user_id=?", (user_id,)).fetchone() is None:
-                raise GameError("فقط بازیکنانی که هنگام آغاز همه‌پرسی ثبت‌نام کرده بودند می‌تونن رأی بدن.")
+                raise GameError("فقط شهروندان واجد شرایطی که هنگام آغاز همه‌پرسی در فهرست رأی‌دهندگان بودند می‌توانند رأی بدهند.")
+            ok, reason = self._voter_eligibility(c, user_id, now, state["country"])
+            if not ok:
+                raise GameError(reason)
             c.execute(
                 """INSERT INTO world_political_votes (user_id, vote, voted_at) VALUES (?, ?, ?)
                    ON CONFLICT(user_id) DO UPDATE SET vote=excluded.vote, voted_at=excluded.voted_at""",
@@ -1826,7 +1834,7 @@ class Database:
                 raise GameError("برای تشکیل کمیته مرکزی، دست‌کم ۳ نامزد واجد شرایط لازم است.")
             c.execute("DELETE FROM world_central_committee_votes")
             c.execute("DELETE FROM world_central_committee_electorate")
-            members = c.execute("SELECT user_id FROM world_party_members WHERE party_id=1").fetchall()
+            members = c.execute("""SELECT m.user_id FROM world_party_members m JOIN world_parties p ON p.party_id=m.party_id WHERE p.is_system=1 AND p.status='active'""").fetchall()
             for row in members:
                 ok,_ = self._voter_eligibility(c,row["user_id"],now,"ussr")
                 if ok:
