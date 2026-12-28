@@ -8,6 +8,7 @@ from telegram.ext import Application, CallbackQueryHandler, ContextTypes, Messag
 import config
 import features  # noqa: F401  (ثبت دستورهای متنی)
 import router
+from profile import apply_bot_identity
 from db import Database
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -23,10 +24,15 @@ async def nightly_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def post_init(app: Application) -> None:
-    """ربات فقط در گروه کار می‌کند؛ هر منوی دستور یا دکمه‌ی مخصوص پیوی که قبلاً ثبت شده پاک می‌شود"""
+    """ربات فقط در گروه کار می‌کند؛ منوی دستور پیوی پاک می‌شود و هویت سراسری همگام می‌شود."""
     await app.bot.delete_my_commands()
     await app.bot.delete_my_commands(scope=BotCommandScopeAllPrivateChats())
     await app.bot.set_chat_menu_button(menu_button=MenuButtonDefault())
+    try:
+        state, _, _, _ = app.bot_data["db"].global_political_status()
+        await apply_bot_identity(app.bot, state["country"])
+    except Exception:
+        log.exception("Could not synchronize bot identity during startup")
 
 
 def main() -> None:
@@ -41,7 +47,7 @@ def main() -> None:
 
     tz = ZoneInfo(config.TIMEZONE)
     app.job_queue.run_daily(nightly_job, time=datetime.time(0, 0, 5, tzinfo=tz), name="nightly")
-    app.job_queue.run_once(nightly_job, when=3, name="nightly_catchup")  # جبران شب‌هایی که ربات خاموش بود
+    app.job_queue.run_once(nightly_job, when=3, name="nightly_catchup")
 
     app.run_polling()
 
