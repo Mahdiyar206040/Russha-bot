@@ -55,6 +55,18 @@ class GovernmentTests(unittest.TestCase):
         result, _ = self.db.government_election_results(closes)
         self.assertEqual(result["winner_id"], 11)
 
+
+    def test_election_fails_when_turnout_does_not_reach_quorum(self):
+        self.db.create_national_party(11, "حزب مشارکت", "برنامه توسعه علمی و صنعتی کشور", 100)
+        self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
+        _, closes = self.db.start_government_election(102, duration=60)
+        self.db.vote_government_leader(22, 11, 103)
+        result, _ = self.db.government_election_results(closes)
+        self.assertIsNone(result["winner_id"])
+        self.assertEqual(result["quorum"], 2)
+        state, leader, _, _ = self.db.government_status(closes + 1)
+        self.assertIsNone(state["leader_id"])
+
     def test_cabinet_is_only_appointed_by_current_leader(self):
         party = self.db.create_national_party(11, "حزب سازندگی", "برنامه گسترش صنایع و دانشگاه‌ها", 100)
         self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
