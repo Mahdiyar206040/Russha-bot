@@ -572,13 +572,22 @@ class Database:
                    contributions=world_national_contributions.contributions+1""",
                 (user_id, now)
             )
-            c.execute(
-                """UPDATE world_national_state SET development=development+1,
-                   science=science+1, infrastructure=infrastructure+1,
-                   public_trust=public_trust+1,
-                   total_contributions=total_contributions+1, updated_at=?
-                   WHERE state_id=1""", (now,)
-            )
+            if country == "ussr":
+                c.execute(
+                    """UPDATE world_national_state SET development=development+1,
+                       science=science+2, infrastructure=infrastructure+1,
+                       public_trust=public_trust+1,
+                       total_contributions=total_contributions+1, updated_at=?
+                       WHERE state_id=1""", (now,)
+                )
+            else:
+                c.execute(
+                    """UPDATE world_national_state SET development=development+2,
+                       science=science+1, infrastructure=infrastructure+1,
+                       public_trust=public_trust+1,
+                       total_contributions=total_contributions+1, updated_at=?
+                       WHERE state_id=1""", (now,)
+                )
             state = dict(c.execute(
                 "SELECT * FROM world_national_state WHERE state_id=1"
             ).fetchone())
