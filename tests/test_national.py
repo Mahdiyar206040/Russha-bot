@@ -152,5 +152,45 @@ class NationalDashboardTests(unittest.TestCase):
         self.assertEqual(players, 2)
 
 
+    def test_media_post_reaction_and_reputation(self):
+        post_id = self.db.publish_media(
+            11, "گزارش توسعه علمی", "این گزارش درباره پیشرفت مراکز پژوهشی کشور است.", 1_800_000_000
+        )
+        self.assertEqual(post_id, 1)
+        self.assertEqual(self.db.citizen_profile(11)["reputation"], 2)
+        with self.assertRaises(GameError):
+            self.db.publish_media(
+                11, "گزارش دوم", "این متن برای آزمایش محدودیت روزانه انتشار است.", 1_800_000_001
+            )
+        applause = self.db.react_to_media(22, post_id, 1_800_000_002)
+        self.assertEqual(applause, 1)
+        self.assertEqual(self.db.citizen_profile(11)["reputation"], 3)
+        with self.assertRaises(GameError):
+            self.db.react_to_media(22, post_id, 1_800_000_003)
+        with self.assertRaises(GameError):
+            self.db.react_to_media(11, post_id, 1_800_000_004)
+
+    def test_daily_mission_claim_is_atomic_and_once_per_day(self):
+        self.db.publish_media(
+            11, "یادداشت روزانه", "این یک متن آزمایشی برای تکمیل مأموریت انتشار است.", 1_800_000_000
+        )
+        missions = self.db.daily_missions(11, 1_800_000_000)
+        publish = next(item for item in missions if item["key"] == "publish")
+        self.assertEqual(publish["progress"], 1)
+        reward, balance = self.db.claim_daily_mission(11, "publish", 1_800_000_001)
+        self.assertEqual(reward, 10)
+        self.assertEqual(balance, 10)
+        with self.assertRaises(GameError):
+            self.db.claim_daily_mission(11, "publish", 1_800_000_002)
+
+    def test_project_contribution_counts_for_daily_mission(self):
+        self.db.contribute_to_project(11, 1, 1_800_000_000)
+        missions = self.db.daily_missions(11, 1_800_000_000)
+        project = next(item for item in missions if item["key"] == "project")
+        self.assertEqual(project["progress"], 1)
+        reward, balance = self.db.claim_daily_mission(11, "project", 1_800_000_001)
+        self.assertEqual((reward, balance), (10, 10))
+
+
 if __name__ == "__main__":
     unittest.main()
