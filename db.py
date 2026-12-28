@@ -1696,8 +1696,10 @@ class Database:
         with self.tx() as c:
             _player(c, user_id)
             state = self._expire_government(c, now)
-            if state["election_closes_at"] > now:
-                raise GameError("در حال حاضر انتخابات در جریان است؛ نامزدی جدید پس از پایان آن ممکن می‌شود.")
+            if state["election_opened_at"]:
+                if state["election_closes_at"] > now:
+                    raise GameError("در حال حاضر انتخابات در جریان است؛ نامزدی جدید پس از پایان آن ممکن می‌شود.")
+                raise GameError("مهلت انتخابات قبلی تمام شده؛ ابتدا «وضعیت انتخابات» را اجرا کن تا نتیجه نهایی شود.")
             country = self.government_country(c)
             office = "secretary_general" if country == "ussr" else "president"
             member = c.execute(
@@ -1726,6 +1728,8 @@ class Database:
             state = self._expire_government(c, now)
             if state["election_closes_at"] > now:
                 raise GameError("انتخابات در حال برگزاری است.")
+            if state["election_opened_at"]:
+                raise GameError("مهلت انتخابات قبلی تمام شده؛ ابتدا «وضعیت انتخابات» را برای نهایی‌سازی اجرا کن.")
             if state["leader_id"] is not None:
                 raise GameError("تا پایان دوره رهبر فعلی، انتخابات عادی برگزار نمی‌شود.")
             office = "secretary_general" if self.government_country(c) == "ussr" else "president"
@@ -1790,10 +1794,19 @@ class Database:
             counts = self._government_vote_counts(c, office)
             if state["election_closes_at"] > now:
                 return {"open": True, "closes_at": state["election_closes_at"], "office": office}, counts
-            if counts:
+            total_votes = sum(item["votes"] for item in counts)
+            country = self.government_country(c)
+            if country == "ussr":
+                electorate = c.execute(
+                    """SELECT COUNT(*) FROM world_party_members m JOIN world_parties p
+                       ON p.party_id=m.party_id WHERE p.is_system=1 AND p.status='active'"""
+                ).fetchone()[0]
+            else:
+                electorate = c.execute("SELECT COUNT(*) FROM players").fetchone()[0]
+            quorum = max(1, (electorate + 4) // 5)
+            if counts and total_votes >= quorum:
                 winner = counts[0]
                 term_end = now + 14 * 86400
-                country = self.government_country(c)
                 c.execute(
                     """UPDATE world_government_history SET ended_at=?,end_reason='انتخاب رهبر جدید'
                        WHERE ended_at=0""", (now,)
@@ -1818,8 +1831,8 @@ class Database:
                 )
             c.execute("DELETE FROM world_leadership_candidates WHERE office_key=?", (office,))
             c.execute("DELETE FROM world_leadership_votes WHERE office_key=?", (office,))
-            return {"open": False, "winner_id": counts[0]["candidate_id"] if counts else None,
-                    "office": office}, counts
+            return {"open": False, "winner_id": counts[0]["candidate_id"] if counts and total_votes >= quorum else None,
+                    "office": office, "votes": total_votes, "quorum": quorum}, counts
 
     def appoint_cabinet_member(self, leader_id: int, portfolio: str, member_id: int, now: int):
         if portfolio not in self.GOVERNMENT_PORTFOLIOS:
