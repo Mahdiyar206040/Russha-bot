@@ -35,6 +35,8 @@ async def political_status(c: Ctx) -> None:
             f"زمان باقی‌مانده: <b>{remaining // 3600} ساعت</b>\n"
             f"برای تغییر: <b>رأی تغییر</b> | برای حفظ: <b>رأی حفظ</b>"
         )
+    elif state["referendum_closes_at"] != 0:
+        text += "\n⏳ مهلت رأی‌گیری تمام شده است. برای اعلام نتیجه بنویس: <b>نتیجه همه‌پرسی</b>"
     else:
         text += f"\nهدف مسیر بعدی: <b>{_target(country)}</b>\n"
         text += "برای مشارکت بنویس: <b>جنبش سیاسی</b>"
