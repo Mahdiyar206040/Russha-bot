@@ -61,6 +61,49 @@ class NationalDashboardTests(unittest.TestCase):
         with self.assertRaises(GameError):
             self.db.vote_national(11, "leader", 22, 1_800_000_000)
 
+
+    def test_national_law_vote_can_change_and_pass(self):
+        law_id = self.db.propose_national_law(11, "افزایش بودجه دانشگاه‌ها", 1_800_000_000)
+        self.assertEqual(law_id, 1)
+        self.db.vote_national_law(11, law_id, "yes", 1_800_000_001)
+        yes, no = self.db.vote_national_law(22, law_id, "no", 1_800_000_002)
+        self.assertEqual((yes, no), (1, 1))
+        yes, no = self.db.vote_national_law(22, law_id, "yes", 1_800_000_003)
+        self.assertEqual((yes, no), (2, 0))
+        laws = self.db.national_laws(1_800_000_004)
+        self.assertEqual(laws[0]["status"], "open")
+        self.assertEqual((laws[0]["yes_votes"], laws[0]["no_votes"]), (2, 0))
+
+    def test_law_closes_after_deadline_and_only_one_open(self):
+        self.db.propose_national_law(11, "توسعه مراکز آموزشی", 100, duration=60)
+        with self.assertRaises(GameError):
+            self.db.propose_national_law(22, "ساخت مسیرهای تازه", 110)
+        laws = self.db.national_laws(161)
+        self.assertEqual(laws[0]["status"], "rejected")
+        self.assertEqual(self.db.propose_national_law(22, "ساخت مسیرهای تازه", 162), 2)
+
+    def test_only_elected_official_can_submit_ministry_report(self):
+        with self.assertRaises(GameError):
+            self.db.submit_ministry_report(11, "گزارش پیشرفت برنامه علمی", 100)
+        self.db.nominate_national(11, "science", 100)
+        self.db.nominate_national(22, "science", 100)
+        self.db.vote_national(22, "science", 11, 101)
+        report_id = self.db.submit_ministry_report(11, "گزارش پیشرفت برنامه علمی", 102)
+        self.assertEqual(report_id, 1)
+        self.assertEqual(len(self.db.latest_ministry_reports()), 1)
+
+    def test_national_project_daily_limit_and_completion_reward(self):
+        self.db.conn.execute(
+            "UPDATE world_national_projects SET progress=target-1 WHERE project_id=1"
+        )
+        before = self.db.national_dashboard()[0]["science"]
+        project, completed = self.db.contribute_to_project(11, 1, 1_800_000_000)
+        self.assertTrue(completed)
+        self.assertEqual(project["status"], "completed")
+        self.assertEqual(self.db.national_dashboard()[0]["science"], before + 10)
+        with self.assertRaises(GameError):
+            self.db.contribute_to_project(22, 1, 1_800_000_001)
+
     def test_dashboard_returns_shared_state_and_positions(self):
         state, positions, players = self.db.national_dashboard()
         self.assertEqual(state["total_contributions"], 0)
