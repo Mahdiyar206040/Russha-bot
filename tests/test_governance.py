@@ -74,6 +74,7 @@ class GovernmentTests(unittest.TestCase):
         self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
         self.db.start_government_election(102, duration=60)
         self.db.vote_government_leader(22, 11, 103)
+        self.db.vote_government_leader(33, 11, 104)
         self.db.government_election_results(162)
         self.db.appoint_cabinet_member(11, "economy", 22, 163)
         with self.assertRaises(GameError):
@@ -86,6 +87,7 @@ class GovernmentTests(unittest.TestCase):
         self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
         self.db.start_government_election(102, duration=60)
         self.db.vote_government_leader(22, 11, 103)
+        self.db.vote_government_leader(33, 11, 104)
         self.db.government_election_results(162)
         self.db.start_leader_recall(22, 200, duration=60)
         self.db.vote_leader_recall(22, "yes", 201)
