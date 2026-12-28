@@ -313,6 +313,14 @@ MIGRATIONS.append([
     "CREATE INDEX idx_market_seller ON world_market_listings(seller_id, status)"
 ])
 
+
+# v12: executable policy proposals
+MIGRATIONS.append([
+    "ALTER TABLE world_national_laws ADD COLUMN effect_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE world_national_laws ADD COLUMN effect_value INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE world_national_laws ADD COLUMN applied_at INTEGER NOT NULL DEFAULT 0"
+])
+
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
 
 
@@ -874,7 +882,8 @@ class Database:
 
     def _resolve_expired_laws(self, c, now: int):
         rows = c.execute(
-            "SELECT law_id, yes_votes, no_votes FROM world_national_laws WHERE status='open' AND closes_at<=?",
+            """SELECT law_id, yes_votes, no_votes, effect_key, effect_value
+               FROM world_national_laws WHERE status='open' AND closes_at<=?""",
             (now,)
         ).fetchall()
         for row in rows:
@@ -883,6 +892,15 @@ class Database:
                 "UPDATE world_national_laws SET status=? WHERE law_id=?",
                 (status, row["law_id"])
             )
+            if status == "passed" and row["effect_key"] == "market_tax":
+                c.execute(
+                    "UPDATE world_economy_state SET tax_percent=? WHERE state_id=1",
+                    (row["effect_value"],)
+                )
+                c.execute(
+                    "UPDATE world_national_laws SET applied_at=? WHERE law_id=?",
+                    (now, row["law_id"])
+                )
 
     def vote_national_law(self, user_id: int, law_id: int, vote: str, now: int):
         if vote not in {"yes", "no"}:
@@ -1475,3 +1493,28 @@ class Database:
                 "SELECT COUNT(*) FROM world_market_listings WHERE status='active' AND remaining>0"
             ).fetchone()[0]
             return dict(row), trades, active
+
+
+    def propose_national_policy(self, user_id: int, policy_key: str, value: int, now: int, duration: int = 86400):
+        if policy_key != "market_tax" or not 0 <= value <= 15:
+            raise GameError("سیاست معتبر نیست؛ مالیات بازار باید بین صفر تا ۱۵ درصد باشد.")
+        title = f"تعیین مالیات معاملات بازار روی {value} درصد"
+        with self.tx() as c:
+            _player(c, user_id)
+            active = c.execute("SELECT law_id FROM world_national_laws WHERE status='open'").fetchone()
+            if active:
+                raise GameError(f"یک قانون در حال رأی‌گیری است؛ شناسه آن {active['law_id']} است.")
+            cur = c.execute(
+                """INSERT INTO world_national_laws
+                   (title, proposed_by, proposed_at, closes_at, effect_key, effect_value)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (title, user_id, now, now + duration, policy_key, value)
+            )
+            return cur.lastrowid
+
+    def current_market_tax(self):
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT tax_percent FROM world_economy_state WHERE state_id=1"
+            ).fetchone()
+            return row["tax_percent"]
