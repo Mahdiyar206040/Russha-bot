@@ -108,8 +108,6 @@ MIGRATIONS: list[list[str]] = [
             user_id INTEGER PRIMARY KEY
         )"""
     ],
-]
-
     # v6: national dashboard and daily civic participation
     [
         """CREATE TABLE world_national_state (
@@ -135,6 +133,7 @@ MIGRATIONS: list[list[str]] = [
         )""",
         "CREATE INDEX idx_national_positions_user ON world_national_positions (user_id)"
     ],
+]
 
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
 
