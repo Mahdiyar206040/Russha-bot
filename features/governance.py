@@ -1,0 +1,164 @@
+"""Government and shared-citizenship systems for the federation and USSR."""
+import time
+
+from errors import GameError
+from router import Ctx, text_command
+from ui import head
+
+OFFICE_NAMES = {"president": "رئیس‌جمهور", "secretary_general": "دبیرکل حزب کمونیست"}
+PORTFOLIOS = {
+    "اقتصاد": "economy", "صنعت": "industry", "علوم": "science",
+    "زیرساخت": "infrastructure", "خارجه": "foreign",
+    "کشور": "interior", "کشاورزی": "agriculture",
+}
+
+
+def _person(row):
+    return row["full_name"] or (f"@{row['username']}" if row["username"] else str(row["user_id"]))
+
+
+@text_command(r"حزب جدید (.{3,32}) \| (.{8,240})")
+async def create_party(c: Ctx):
+    party_id = c.db.create_national_party(c.user.id, c.match.group(1), c.match.group(2), int(time.time()))
+    await c.reply(f"{head('🏛️','حزب فدرال تأسیس شد')}\nشناسه حزب: <code>{party_id}</code>\nبنیان‌گذار به‌طور خودکار عضو حزب شد.")
+
+
+@text_command(r"(?:احزاب|فهرست احزاب)")
+async def list_parties(c: Ctx):
+    political, _, _, _ = c.db.global_political_status()
+    parties = c.db.national_parties()
+    if political["country"] == "ussr":
+        await c.reply(f"{head('🚩','ساختار حزبی شوروی')}\nتنها حزب مجاز: حزب کمونیست. برای عضویت بنویس: <b>عضویت حزب کمونیست</b>")
+        return
+    if not parties:
+        await c.reply("هنوز حزبی تأسیس نشده است. قالب: حزب جدید نام حزب | برنامه حزب")
+        return
+    lines = [f"▫️ <b>#{p['party_id']} {p['name']}</b> — {p['members']} عضو\n{p['platform']}" for p in parties]
+    await c.reply(f"{head('🏛️','احزاب فدراسیون')}\n" + "\n\n".join(lines))
+
+
+@text_command(r"عضویت حزب (\d+)")
+async def join_party(c: Ctx):
+    name = c.db.join_national_party(c.user.id, int(c.match.group(1)), int(time.time()))
+    await c.reply(f"عضویتت در «{name}» ثبت شد.")
+
+
+@text_command(r"عضویت حزب کمونیست")
+async def join_communist_party(c: Ctx):
+    political, _, _, _ = c.db.global_political_status()
+    if political["country"] != "ussr":
+        raise GameError("عضویت حزب کمونیست فقط در نظام شوروی فعال است.")
+    name = c.db.join_national_party(c.user.id, 1, int(time.time()))
+    await c.reply(f"عضویتت در {name} ثبت شد. اکنون می‌توانی در انتخابات حزبی شرکت کنی.")
+
+
+@text_command(r"ترک حزب")
+async def leave_party(c: Ctx):
+    c.db.leave_national_party(c.user.id)
+    await c.reply("از حزب خارج شدی.")
+
+
+@text_command(r"(?:نامزدی ریاست جمهوری|نامزدی دبیرکل) (.+)")
+async def nominate_leader(c: Ctx):
+    office = c.db.nominate_government_leader(c.user.id, c.match.group(1), int(time.time()))
+    await c.reply(f"{head('🗳️','نامزدی ثبت شد')}\nنامزدی تو برای سمت {OFFICE_NAMES[office]} ثبت شد.\nبرنامه انتخاباتی: {c.match.group(1)}")
+
+
+@text_command(r"(?:نامزدهای رهبری|نامزدهای انتخابات)")
+async def leadership_candidates(c: Ctx):
+    political, _, _, _ = c.db.global_political_status()
+    office = "secretary_general" if political["country"] == "ussr" else "president"
+    with c.db.lock:
+        rows = c.db.conn.execute(
+            """SELECT c.user_id,c.manifesto,p.full_name,p.username,COUNT(v.voter_id) AS votes
+               FROM world_leadership_candidates c JOIN players p ON p.user_id=c.user_id
+               LEFT JOIN world_leadership_votes v ON v.office_key=c.office_key AND v.candidate_id=c.user_id
+               WHERE c.office_key=? GROUP BY c.user_id,c.manifesto,p.full_name,p.username
+               ORDER BY votes DESC,c.nominated_at""", (office,)
+        ).fetchall()
+    if not rows:
+        await c.reply("هنوز نامزدی ثبت نشده است.")
+        return
+    lines = [f"▫️ <b>{_person(r)}</b> — شناسه <code>{r['user_id']}</code> — {r['votes']} رأی\n{r['manifesto']}" for r in rows]
+    await c.reply(f"{head('🗳️','نامزدهای '+OFFICE_NAMES[office])}\n" + "\n\n".join(lines))
+
+
+@text_command(r"آغاز انتخابات")
+async def start_election(c: Ctx):
+    office, closes = c.db.start_government_election(int(time.time()))
+    await c.reply(f"{head('🗳️','انتخابات آغاز شد')}\nسمت: {OFFICE_NAMES[office]}\nمهلت رأی‌گیری: ۴۸ ساعت\nبرای رأی: <b>رأی رهبر شناسه</b>")
+
+
+@text_command(r"رأی رهبر (\d+)")
+async def vote_leader(c: Ctx):
+    counts = c.db.vote_government_leader(c.user.id, int(c.match.group(1)), int(time.time()))
+    lines = [f"▫️ {r['full_name'] or r['username'] or r['candidate_id']}: {r['votes']} رأی" for r in counts]
+    await c.reply(f"{head('🗳️','رأی ثبت شد')}\n" + ("\n".join(lines) if lines else "هنوز رأیی ثبت نشده است.") + "\nرأی تو تا پایان انتخابات قابل تغییر است.")
+
+
+@text_command(r"وضعیت انتخابات")
+async def election_status(c: Ctx):
+    result, counts = c.db.government_election_results(int(time.time()))
+    if result is None:
+        await c.reply("اکنون انتخابات رهبری فعالی وجود ندارد.")
+    elif result["open"]:
+        await c.reply(f"انتخابات {OFFICE_NAMES[result['office']]} در جریان است؛ پایان در {result['closes_at']} (زمان یونیکس).")
+    else:
+        await c.reply("نتیجه انتخابات ثبت شد." if result["winner_id"] else "انتخابات بدون رأی معتبر پایان یافت؛ نامزدی دوباره لازم است.")
+
+
+@text_command(r"انتصاب وزیر (اقتصاد|صنعت|علوم|زیرساخت|خارجه|کشور|کشاورزی) (\d+)")
+async def appoint_minister(c: Ctx):
+    title = c.db.appoint_cabinet_member(c.user.id, PORTFOLIOS[c.match.group(1)], int(c.match.group(2)), int(time.time()))
+    await c.reply(f"انتصاب انجام شد: {title}.")
+
+
+@text_command(r"وضعیت حکومت")
+async def government_status(c: Ctx):
+    state, leader, cabinet, country = c.db.government_status(int(time.time()))
+    office = "دبیرکل" if country == "ussr" else "رئیس‌جمهور"
+    leader_text = _person(leader) if leader else "هنوز انتخاب نشده"
+    msg = f"{head('🏛️','دولت مشترک کشور')}\nرهبر: <b>{office} — {leader_text}</b>"
+    if state["leader_id"]:
+        msg += f"\nپایان دوره: {state['term_ends_at']} (زمان یونیکس)"
+    msg += "\n\n<b>کابینه</b>"
+    for item in cabinet:
+        msg += f"\n▫️ {c.db.GOVERNMENT_PORTFOLIOS[item['portfolio']]}: {_person(item)}"
+    if not cabinet:
+        msg += "\nهنوز کابینه تشکیل نشده است."
+    msg += "\n\nهمه بازیکنان شهروند یک کشور مشترک‌اند؛ دارایی شخصی از خزانه ملی جداست."
+    await c.reply(msg)
+
+
+@text_command(r"استیضاح رهبر")
+async def start_recall(c: Ctx):
+    target, closes = c.db.start_leader_recall(c.user.id, int(time.time()))
+    await c.reply(f"{head('⚖️','رأی استیضاح آغاز شد')}\nرهبر مورد استیضاح: <code>{target}</code>\nمهلت رأی‌گیری ۲۴ ساعت است.\nرأی: <b>رأی استیضاح موافق</b> یا <b>رأی استیضاح مخالف</b>")
+
+
+@text_command(r"رأی استیضاح (موافق|مخالف)")
+async def vote_recall(c: Ctx):
+    vote = "yes" if c.match.group(1) == "موافق" else "no"
+    yes, no = c.db.vote_leader_recall(c.user.id, vote, int(time.time()))
+    await c.reply(f"رأی ثبت شد. موافق: <b>{yes}</b> | مخالف: <b>{no}</b>")
+
+
+@text_command(r"نتیجه استیضاح")
+async def recall_result(c: Ctx):
+    result = c.db.resolve_leader_recall(int(time.time()))
+    if result is None:
+        await c.reply("رأی استیضاحی برای بررسی وجود ندارد.")
+    elif result["open"]:
+        await c.reply("رأی استیضاح هنوز باز است.")
+    else:
+        await c.reply(f"نتیجه: {'استیضاح تصویب شد و دولت پایان یافت.' if result['passed'] else 'استیضاح تصویب نشد.'}\nموافق {result['yes']}، مخالف {result['no']}، حدنصاب {result['quorum']}.")
+
+
+@text_command(r"تاریخچه حکومت")
+async def government_history(c: Ctx):
+    history = c.db.government_history()
+    if not history:
+        await c.reply("هنوز دوره حکومتی ثبت نشده است.")
+        return
+    lines = [f"▫️ {_person(row)} — {row['country']} — شروع: {row['started_at']} — پایان: {row['ended_at'] or 'در حال خدمت'} — {row['end_reason'] or 'فعال'}" for row in history]
+    await c.reply(f"{head('📚','تاریخچه حکومت‌ها')}\n" + "\n".join(lines))
