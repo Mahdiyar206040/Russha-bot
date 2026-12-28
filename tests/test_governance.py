@@ -48,6 +48,17 @@ class GovernmentTests(unittest.TestCase):
         self.assertTrue(status["eligible"])
         self.assertEqual(status["party_name"], "حزب شهروندان")
 
+    def test_voter_eligibility_rejects_new_low_reputation_or_inactive_citizens(self):
+        self.db.conn.execute("UPDATE players SET created_at=100, reputation=0 WHERE user_id=66")
+        ok, reason = self.db.voter_eligibility_status(66, 100 + 86400)
+        self.assertFalse(ok)
+        self.assertTrue(reason)
+        self.db.conn.execute("UPDATE players SET created_at=-604800, reputation=5 WHERE user_id=66")
+        self.db.conn.execute("UPDATE world_national_contributions SET contributions=1 WHERE user_id=66")
+        ok, reason = self.db.voter_eligibility_status(66, 100)
+        self.assertFalse(ok)
+        self.assertIn("۲ مشارکت", reason)
+
     def test_federation_parties_and_presidential_election(self):
         party = self.db.create_national_party(11, "حزب توسعه", "برنامه توسعه اقتصادی و علمی کشور", 100)
         self.db.join_national_party(22, party, 101)
@@ -75,13 +86,22 @@ class GovernmentTests(unittest.TestCase):
         self.db.join_national_party(11, 1, 101)
         self.db.join_national_party(22, 1, 101)
         self.db.join_national_party(33, 1, 101)
-        self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 102)
-        office, closes = self.db.start_government_election(103, duration=60)
+        for uid in (11, 22, 33):
+            self.db.nominate_central_committee(uid, "برنامه تقویت شوراها و توسعه علمی کشور", 102)
+        committee_closes, electorate = self.db.start_central_committee_election(11, 103, duration=60)
+        self.assertEqual(electorate, 3)
+        self.db.vote_central_committee(11, 22, 104)
+        self.db.vote_central_committee(22, 11, 105)
+        self.db.vote_central_committee(33, 11, 106)
+        committee_result = self.db.resolve_central_committee_election(committee_closes)
+        self.assertEqual(committee_result["elected"], 3)
+        self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 163)
+        office, closes = self.db.start_government_election(164, duration=60)
         self.assertEqual(office, "secretary_general")
         with self.assertRaises(GameError):
-            self.db.vote_government_leader(44, 11, 104)
-        self.db.vote_government_leader(22, 11, 105)
-        self.db.vote_government_leader(33, 11, 106)
+            self.db.vote_government_leader(44, 11, 165)
+        self.db.vote_government_leader(22, 11, 166)
+        self.db.vote_government_leader(33, 11, 167)
         result, _ = self.db.government_election_results(closes)
         self.assertEqual(result["winner_id"], 11)
 
