@@ -104,6 +104,47 @@ class NationalDashboardTests(unittest.TestCase):
         with self.assertRaises(GameError):
             self.db.contribute_to_project(22, 1, 1_800_000_001)
 
+
+    def test_country_specific_technology_trees(self):
+        russia = self.db.technology_catalog("russia")
+        ussr = self.db.technology_catalog("ussr")
+        self.assertEqual(russia[0]["key"], "private_innovation")
+        self.assertEqual(ussr[0]["key"], "collective_science")
+        self.assertEqual(russia[-1]["key"], "orbital_research")
+        self.assertEqual(ussr[-1]["key"], "space_science")
+
+    def test_research_requires_prerequisite_and_has_daily_cooldown(self):
+        with self.assertRaises(GameError):
+            self.db.contribute_research(11, "advanced_engineering", 1_800_000_000)
+        result = self.db.contribute_research(11, "private_innovation", 1_800_000_000)
+        self.assertEqual(result[2:4], (1, 10))
+        with self.assertRaises(GameError):
+            self.db.contribute_research(11, "private_innovation", 1_800_000_001)
+        for day in range(1, 10):
+            self.db.contribute_research(11, "private_innovation", 1_800_000_000 + day * 86400)
+        catalog = self.db.technology_catalog("russia")
+        self.assertTrue(catalog[0]["completed"])
+        self.assertFalse(catalog[1]["completed"])
+        self.db.contribute_research(11, "advanced_engineering", 1_801_000_000)
+
+    def test_space_program_requires_final_technology_and_advances_stages(self):
+        with self.assertRaises(GameError):
+            self.db.contribute_space_program(11, 1_800_000_000)
+        self.db.conn.execute(
+            """INSERT INTO world_technology_progress
+               (country, technology_key, progress, completed_at)
+               VALUES ('russia', 'orbital_research', 30, 1)"""
+        )
+        stage = 0
+        for day in range(30):
+            _, stage, progress, completed = self.db.contribute_space_program(
+                11, 1_800_000_000 + day * 86400
+            )
+        self.assertEqual(stage, 3)
+        self.assertEqual(progress, 0)
+        self.assertTrue(completed)
+        self.assertEqual(self.db.space_program_status()[1]["stage"], 3)
+
     def test_dashboard_returns_shared_state_and_positions(self):
         state, positions, players = self.db.national_dashboard()
         self.assertEqual(state["total_contributions"], 0)
