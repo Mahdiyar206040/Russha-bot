@@ -102,7 +102,8 @@ async def election_status(c: Ctx):
     if result is None:
         await c.reply("اکنون انتخابات رهبری فعالی وجود ندارد.")
     elif result["open"]:
-        await c.reply(f"انتخابات {OFFICE_NAMES[result['office']]} در جریان است؛ پایان در {result['closes_at']} (زمان یونیکس).")
+        remaining = max(0, result["closes_at"] - int(time.time()))
+        await c.reply(f"انتخابات {OFFICE_NAMES[result['office']]} در جریان است؛ زمان باقی‌مانده: {remaining // 3600} ساعت و {(remaining % 3600) // 60} دقیقه.")
     else:
         await c.reply(
             (f"انتخابات پایان یافت؛ برنده با {result['votes']} رأی انتخاب شد." if result["winner_id"]
@@ -123,7 +124,8 @@ async def government_status(c: Ctx):
     leader_text = _person(leader) if leader else "هنوز انتخاب نشده"
     msg = f"{head('🏛️','دولت مشترک کشور')}\nرهبر: <b>{office} — {leader_text}</b>"
     if state["leader_id"]:
-        msg += f"\nپایان دوره: {state['term_ends_at']} (زمان یونیکس)"
+        remaining = max(0, state["term_ends_at"] - int(time.time()))
+        msg += f"\nزمان باقی‌مانده از دوره: {remaining // 86400} روز و {(remaining % 86400) // 3600} ساعت"
     msg += "\n\n<b>کابینه</b>"
     for item in cabinet:
         msg += f"\n▫️ {c.db.GOVERNMENT_PORTFOLIOS[item['portfolio']]}: {_person(item)}"
