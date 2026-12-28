@@ -59,6 +59,15 @@ class GovernmentTests(unittest.TestCase):
         self.assertEqual(result["winner_id"], 11)
 
 
+
+    def test_electorate_is_frozen_when_government_election_opens(self):
+        self.db.create_national_party(11, "حزب ثبات", "برنامه توسعه علمی و صنعتی کشور", 100)
+        self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
+        self.db.start_government_election(102, duration=60)
+        self.db.touch(77, "latecomer", "Late Citizen", -100)
+        with self.assertRaises(GameError):
+            self.db.vote_government_leader(77, 11, 103)
+
     def test_election_fails_when_turnout_does_not_reach_quorum(self):
         self.db.create_national_party(11, "حزب مشارکت", "برنامه توسعه علمی و صنعتی کشور", 100)
         self.db.nominate_government_leader(11, "برنامه توسعه علمی و صنعتی کشور", 101)
