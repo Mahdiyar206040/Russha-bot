@@ -788,7 +788,8 @@ class Database:
                 raise GameError("همه‌پرسی سراسری فعالی وجود نداره یا زمانش تموم شده.")
             if c.execute("SELECT 1 FROM world_political_electorate WHERE user_id=?", (user_id,)).fetchone() is None:
                 raise GameError("فقط شهروندان واجد شرایطی که هنگام آغاز همه‌پرسی در فهرست رأی‌دهندگان بودند می‌توانند رأی بدهند.")
-            ok, reason = self._voter_eligibility(c, user_id, now, state["country"])
+            # Constitutional referendum voting has no party-membership restriction.
+            ok, reason = self._voter_eligibility(c, user_id, now, "russia")
             if not ok:
                 raise GameError(reason)
             c.execute(
