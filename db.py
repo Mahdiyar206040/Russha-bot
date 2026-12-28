@@ -150,6 +150,58 @@ MIGRATIONS: list[list[str]] = [
         )""",
         "CREATE INDEX idx_national_votes_candidate ON world_national_votes (role_key, candidate_id)"
     ],
+    # v8: national laws, ministry reports, and shared development projects
+    [
+        """CREATE TABLE world_national_laws (
+            law_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            proposed_by INTEGER NOT NULL,
+            proposed_at INTEGER NOT NULL,
+            closes_at INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open'
+                CHECK(status IN ('open', 'passed', 'rejected')),
+            yes_votes INTEGER NOT NULL DEFAULT 0,
+            no_votes INTEGER NOT NULL DEFAULT 0
+        )""",
+        "CREATE UNIQUE INDEX idx_one_open_national_law ON world_national_laws(status) WHERE status='open'",
+        """CREATE TABLE world_national_law_votes (
+            law_id INTEGER NOT NULL,
+            voter_id INTEGER NOT NULL,
+            vote TEXT NOT NULL CHECK(vote IN ('yes', 'no')),
+            voted_at INTEGER NOT NULL,
+            PRIMARY KEY (law_id, voter_id),
+            FOREIGN KEY (law_id) REFERENCES world_national_laws(law_id)
+        )""",
+        """CREATE TABLE world_ministry_reports (
+            report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            role_key TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            body TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )""",
+        """CREATE TABLE world_national_projects (
+            project_id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            target INTEGER NOT NULL,
+            progress INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active'
+                CHECK(status IN ('active', 'completed'))
+        )""",
+        """CREATE TABLE world_project_contributions (
+            project_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            last_contributed_at INTEGER NOT NULL,
+            contributions INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (project_id, user_id),
+            FOREIGN KEY (project_id) REFERENCES world_national_projects(project_id)
+        )""",
+        """INSERT INTO world_national_projects
+           (project_id, title, description, target) VALUES
+           (1, 'دانشگاه ملی', 'گسترش آموزش و پژوهش در سراسر کشور', 30),
+           (2, 'شبکه راه‌آهن', 'توسعه اتصال شهرها و زیرساخت حمل‌ونقل', 40),
+           (3, 'مرکز فناوری', 'پشتیبانی از نوآوری و پروژه‌های علمی', 35)"""
+    ],
 ]
 
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
@@ -689,3 +741,161 @@ class Database:
                 holder = profile["full_name"] or (f"@{profile['username']}" if profile["username"] else str(winner["candidate_id"]))
                 return holder, winner["votes"]
             return None, 0
+
+
+    # ---------------- قوانین و اداره ملی ----------------
+    def propose_national_law(self, user_id: int, title: str, now: int, duration: int = 86400):
+        title = " ".join(title.split()).strip()
+        if len(title) < 8 or len(title) > 180:
+            raise GameError("متن قانون باید بین ۸ تا ۱۸۰ نویسه باشد.")
+        with self.tx() as c:
+            _player(c, user_id)
+            active = c.execute(
+                "SELECT law_id FROM world_national_laws WHERE status='open'"
+            ).fetchone()
+            if active:
+                raise GameError(f"یک قانون در حال رأی‌گیری است؛ شناسه آن {active['law_id']} است.")
+            cur = c.execute(
+                """INSERT INTO world_national_laws
+                   (title, proposed_by, proposed_at, closes_at)
+                   VALUES (?, ?, ?, ?)""",
+                (title, user_id, now, now + duration)
+            )
+            return cur.lastrowid
+
+    def _resolve_expired_laws(self, c, now: int):
+        rows = c.execute(
+            "SELECT law_id, yes_votes, no_votes FROM world_national_laws WHERE status='open' AND closes_at<=?",
+            (now,)
+        ).fetchall()
+        for row in rows:
+            status = "passed" if row["yes_votes"] > row["no_votes"] else "rejected"
+            c.execute(
+                "UPDATE world_national_laws SET status=? WHERE law_id=?",
+                (status, row["law_id"])
+            )
+
+    def vote_national_law(self, user_id: int, law_id: int, vote: str, now: int):
+        if vote not in {"yes", "no"}:
+            raise GameError("نوع رأی معتبر نیست.")
+        with self.tx() as c:
+            _player(c, user_id)
+            self._resolve_expired_laws(c, now)
+            law = c.execute(
+                "SELECT * FROM world_national_laws WHERE law_id=?", (law_id,)
+            ).fetchone()
+            if law is None:
+                raise GameError("قانونی با این شناسه پیدا نشد.")
+            if law["status"] != "open":
+                raise GameError("مهلت رأی‌گیری این قانون تمام شده است.")
+            c.execute(
+                """INSERT INTO world_national_law_votes (law_id, voter_id, vote, voted_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(law_id, voter_id) DO UPDATE SET
+                   vote=excluded.vote, voted_at=excluded.voted_at""",
+                (law_id, user_id, vote, now)
+            )
+            counts = c.execute(
+                """SELECT SUM(vote='yes') AS yes_count, SUM(vote='no') AS no_count
+                   FROM world_national_law_votes WHERE law_id=?""", (law_id,)
+            ).fetchone()
+            c.execute(
+                "UPDATE world_national_laws SET yes_votes=?, no_votes=? WHERE law_id=?",
+                (counts["yes_count"] or 0, counts["no_count"] or 0, law_id)
+            )
+            return counts["yes_count"] or 0, counts["no_count"] or 0
+
+    def national_laws(self, now: int):
+        with self.tx() as c:
+            self._resolve_expired_laws(c, now)
+            rows = c.execute(
+                """SELECT l.*, p.full_name, p.username
+                   FROM world_national_laws l
+                   LEFT JOIN players p ON p.user_id=l.proposed_by
+                   ORDER BY l.law_id DESC LIMIT 10"""
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def submit_ministry_report(self, user_id: int, body: str, now: int):
+        body = " ".join(body.split()).strip()
+        if len(body) < 10 or len(body) > 500:
+            raise GameError("گزارش باید بین ۱۰ تا ۵۰۰ نویسه باشد.")
+        with self.tx() as c:
+            _player(c, user_id)
+            position = c.execute(
+                "SELECT position_key FROM world_national_positions WHERE user_id=?",
+                (user_id,)
+            ).fetchone()
+            if position is None:
+                raise GameError("فقط مسئول منتخب کشور می‌تواند گزارش وزارتخانه ثبت کند.")
+            c.execute(
+                """INSERT INTO world_ministry_reports (role_key, user_id, body, created_at)
+                   VALUES (?, ?, ?, ?)""",
+                (position["position_key"], user_id, body, now)
+            )
+            return c.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    def latest_ministry_reports(self, limit: int = 5):
+        with self.lock:
+            rows = self.conn.execute(
+                """SELECT r.*, p.full_name, p.username
+                   FROM world_ministry_reports r
+                   LEFT JOIN players p ON p.user_id=r.user_id
+                   ORDER BY r.report_id DESC LIMIT ?""", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    # ---------------- پروژه‌های ملی ----------------
+    def national_projects(self):
+        with self.lock:
+            return [dict(row) for row in self.conn.execute(
+                "SELECT * FROM world_national_projects ORDER BY project_id"
+            ).fetchall()]
+
+    def contribute_to_project(self, user_id: int, project_id: int, now: int, cooldown: int = 86400):
+        with self.tx() as c:
+            _player(c, user_id)
+            project = c.execute(
+                "SELECT * FROM world_national_projects WHERE project_id=?", (project_id,)
+            ).fetchone()
+            if project is None:
+                raise GameError("پروژه‌ای با این شناسه وجود ندارد.")
+            if project["status"] != "active":
+                raise GameError("این پروژه تکمیل شده است؛ از پروژه دیگری حمایت کن.")
+            previous = c.execute(
+                """SELECT last_contributed_at FROM world_project_contributions
+                   WHERE project_id=? AND user_id=?""", (project_id, user_id)
+            ).fetchone()
+            if previous and previous["last_contributed_at"] + cooldown > now:
+                remaining = previous["last_contributed_at"] + cooldown - now
+                raise GameError(
+                    f"مشارکت بعدی تو در این پروژه تا {remaining // 3600} ساعت و "
+                    f"{(remaining % 3600) // 60} دقیقه دیگر ممکن است."
+                )
+            c.execute(
+                """INSERT INTO world_project_contributions
+                   (project_id, user_id, last_contributed_at, contributions)
+                   VALUES (?, ?, ?, 1)
+                   ON CONFLICT(project_id, user_id) DO UPDATE SET
+                   last_contributed_at=excluded.last_contributed_at,
+                   contributions=world_project_contributions.contributions+1""",
+                (project_id, user_id, now)
+            )
+            new_progress = project["progress"] + 1
+            completed = new_progress >= project["target"]
+            c.execute(
+                """UPDATE world_national_projects SET progress=?,
+                   status=? WHERE project_id=?""",
+                (min(new_progress, project["target"]),
+                 "completed" if completed else "active", project_id)
+            )
+            if completed:
+                metric = {1: "science", 2: "infrastructure", 3: "development"}[project_id]
+                c.execute(
+                    f"UPDATE world_national_state SET {metric}={metric}+10, updated_at=? WHERE state_id=1",
+                    (now,)
+                )
+            updated = c.execute(
+                "SELECT * FROM world_national_projects WHERE project_id=?", (project_id,)
+            ).fetchone()
+            return dict(updated), completed
