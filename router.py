@@ -122,7 +122,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await fn(c)
     except GameError as e:
-        await c.reply(f"⚠️ {esc(str(e))}")
+        message = esc(str(e))
+        if not message.startswith(("⚠️", "❌", "⛔", "🚫")):
+            message = f"⚠️ {message}"
+        await c.reply(message)
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
