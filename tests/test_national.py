@@ -50,7 +50,7 @@ class NationalDashboardTests(unittest.TestCase):
         holder, votes = self.db.vote_national(11, "science", 22, 1_800_000_001)
         self.assertEqual(holder, "Beta")
         self.assertEqual(votes, 1)
-        holder, votes = self.db.vote_national(11, "science", 11, 1_800_000_002)
+        holder, votes = self.db.vote_national(22, "science", 11, 1_800_000_002)
         self.assertEqual(holder, "Alpha")
         self.assertEqual(votes, 1)
         state, positions, players = self.db.national_dashboard()
