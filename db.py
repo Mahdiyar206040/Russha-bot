@@ -407,6 +407,26 @@ MIGRATIONS.append([
 ])
 
 
+
+# v15: elected Soviet Central Committee and anti-fraud voter lists
+MIGRATIONS.append([
+    """CREATE TABLE world_central_committee_candidates (
+        user_id INTEGER PRIMARY KEY, manifesto TEXT NOT NULL, nominated_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE world_central_committee_electorate (user_id INTEGER PRIMARY KEY)""",
+    """CREATE TABLE world_central_committee_votes (
+        voter_id INTEGER PRIMARY KEY, candidate_id INTEGER NOT NULL, voted_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE world_central_committee_members (
+        user_id INTEGER PRIMARY KEY, elected_at INTEGER NOT NULL, votes INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE TABLE world_central_committee_state (
+        state_id INTEGER PRIMARY KEY CHECK(state_id=1), opened_at INTEGER NOT NULL DEFAULT 0,
+        closes_at INTEGER NOT NULL DEFAULT 0
+    )""",
+    "INSERT INTO world_central_committee_state(state_id) VALUES (1)"
+])
+
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
 
 
@@ -1730,6 +1750,133 @@ class Database:
             state = c.execute("SELECT * FROM world_government_state WHERE state_id=1").fetchone()
         return state
 
+
+    def _voter_eligibility(self, c, user_id: int, now: int, country: str):
+        player = c.execute("SELECT created_at,reputation FROM players WHERE user_id=?", (user_id,)).fetchone()
+        if player is None:
+            return False, "حساب شهروندی ثبت نشده است."
+        age_days = max(0, now - player["created_at"]) // 86400
+        activity = c.execute(
+            """SELECT
+              COALESCE((SELECT SUM(contributions) FROM world_national_contributions WHERE user_id=?),0)
+            + COALESCE((SELECT SUM(contributions) FROM world_project_contributions WHERE user_id=?),0)
+            + COALESCE((SELECT SUM(contributions) FROM world_technology_contributions WHERE user_id=?),0)
+            + COALESCE((SELECT SUM(contributions) FROM world_space_contributions WHERE user_id=?),0)
+            + COALESCE((SELECT COUNT(*) FROM world_media_posts WHERE user_id=?),0)
+            + COALESCE((SELECT COUNT(*) FROM world_media_reactions WHERE user_id=?),0)""",
+            (user_id,user_id,user_id,user_id,user_id,user_id)
+        ).fetchone()[0]
+        if age_days < 3:
+            return False, "حداقل سابقه شهروندی برای رأی‌دادن ۳ روز است."
+        if int(player["reputation"]) < 5:
+            return False, "برای رأی‌دادن حداقل ۵ امتیاز شهرت لازم است."
+        if activity < 2:
+            return False, "برای رأی‌دادن حداقل ۲ مشارکت ملی لازم است."
+        if country == "ussr":
+            member = c.execute(
+                """SELECT 1 FROM world_party_members m JOIN world_parties p ON p.party_id=m.party_id
+                   WHERE m.user_id=? AND p.is_system=1 AND p.status='active'""", (user_id,)
+            ).fetchone()
+            if member is None:
+                return False, "در شوروی فقط اعضای واجد شرایط حزب کمونیست رأی می‌دهند."
+        return True, ""
+
+    def voter_eligibility_status(self, user_id: int, now: int):
+        with self.lock:
+            return self._voter_eligibility(self.conn,user_id,now,self.government_country())
+
+    def nominate_central_committee(self, user_id: int, manifesto: str, now: int):
+        manifesto = " ".join(manifesto.split()).strip()
+        if not 8 <= len(manifesto) <= 240:
+            raise GameError("برنامه نامزدی باید ۸ تا ۲۴۰ نویسه باشد.")
+        with self.tx() as c:
+            if self.government_country(c) != "ussr":
+                raise GameError("کمیته مرکزی فقط در ساختار شوروی فعال است.")
+            status = self._government_candidacy_requirements(c,user_id,now,"ussr")
+            if not status["eligible"]:
+                raise GameError("شرایط نامزدی کمیته مرکزی کامل نیست: " + "؛ ".join(status["reasons"]))
+            c.execute("""INSERT INTO world_central_committee_candidates(user_id,manifesto,nominated_at)
+                VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET manifesto=excluded.manifesto,
+                nominated_at=excluded.nominated_at""",(user_id,manifesto,now))
+
+    def start_central_committee_election(self, requester_id: int, now: int, duration: int = 172800):
+        with self.tx() as c:
+            if self.government_country(c) != "ussr":
+                raise GameError("این انتخابات فقط در شوروی برگزار می‌شود.")
+            state = c.execute("SELECT * FROM world_central_committee_state WHERE state_id=1").fetchone()
+            if state["closes_at"] > now:
+                raise GameError("انتخابات کمیته مرکزی در جریان است.")
+            if state["opened_at"]:
+                raise GameError("ابتدا نتیجه انتخابات قبلی را نهایی کن.")
+            if c.execute("SELECT COUNT(*) FROM world_central_committee_candidates").fetchone()[0] < 1:
+                raise GameError("هنوز نامزد کمیته مرکزی ثبت نشده است.")
+            c.execute("DELETE FROM world_central_committee_votes")
+            c.execute("DELETE FROM world_central_committee_electorate")
+            members = c.execute("SELECT user_id FROM world_party_members WHERE party_id=1").fetchall()
+            for row in members:
+                ok,_ = self._voter_eligibility(c,row["user_id"],now,"ussr")
+                if ok:
+                    c.execute("INSERT INTO world_central_committee_electorate(user_id) VALUES(?)",(row["user_id"],))
+            size = c.execute("SELECT COUNT(*) FROM world_central_committee_electorate").fetchone()[0]
+            if size < 2:
+                raise GameError("حداقل دو عضو واجد شرایط برای تشکیل مجمع انتخاباتی لازم است.")
+            c.execute("UPDATE world_central_committee_state SET opened_at=?,closes_at=? WHERE state_id=1",(now,now+duration))
+            return now+duration,size
+
+    def vote_central_committee(self, voter_id: int, candidate_id: int, now: int):
+        with self.tx() as c:
+            state=c.execute("SELECT * FROM world_central_committee_state WHERE state_id=1").fetchone()
+            if not state["opened_at"] or state["closes_at"]<=now:
+                raise GameError("انتخابات کمیته مرکزی فعال نیست.")
+            if not c.execute("SELECT 1 FROM world_central_committee_electorate WHERE user_id=?",(voter_id,)).fetchone():
+                raise GameError("در فهرست رأی‌دهندگان واجد شرایط کمیته مرکزی نیستی.")
+            if voter_id==candidate_id:
+                raise GameError("رأی به خود مجاز نیست.")
+            if not c.execute("SELECT 1 FROM world_central_committee_candidates WHERE user_id=?",(candidate_id,)).fetchone():
+                raise GameError("این فرد نامزد کمیته مرکزی نیست.")
+            c.execute("""INSERT INTO world_central_committee_votes(voter_id,candidate_id,voted_at)
+                VALUES(?,?,?) ON CONFLICT(voter_id) DO UPDATE SET candidate_id=excluded.candidate_id,
+                voted_at=excluded.voted_at""",(voter_id,candidate_id,now))
+            return [dict(x) for x in c.execute("""SELECT v.candidate_id,COUNT(*) votes,p.full_name,p.username
+                FROM world_central_committee_votes v JOIN players p ON p.user_id=v.candidate_id
+                GROUP BY v.candidate_id ORDER BY votes DESC,v.candidate_id""").fetchall()]
+
+    def resolve_central_committee_election(self, now: int):
+        with self.tx() as c:
+            state=c.execute("SELECT * FROM world_central_committee_state WHERE state_id=1").fetchone()
+            if not state["opened_at"]:
+                return None
+            if state["closes_at"]>now:
+                return {"open":True,"closes_at":state["closes_at"]}
+            electorate=c.execute("SELECT COUNT(*) FROM world_central_committee_electorate").fetchone()[0]
+            votes=[dict(x) for x in c.execute("""SELECT v.candidate_id,COUNT(*) votes,p.full_name,p.username
+                FROM world_central_committee_votes v JOIN players p ON p.user_id=v.candidate_id
+                GROUP BY v.candidate_id ORDER BY votes DESC,v.candidate_id""").fetchall()]
+            total=sum(x["votes"] for x in votes)
+            quorum=max(2,(electorate+4)//5)
+            c.execute("DELETE FROM world_central_committee_members")
+            if total>=quorum:
+                for row in votes[:5]:
+                    c.execute("INSERT INTO world_central_committee_members(user_id,elected_at,votes) VALUES(?,?,?)",
+                        (row["candidate_id"],now,row["votes"]))
+            c.execute("UPDATE world_central_committee_state SET opened_at=0,closes_at=0 WHERE state_id=1")
+            c.execute("DELETE FROM world_central_committee_candidates")
+            c.execute("DELETE FROM world_central_committee_votes")
+            c.execute("DELETE FROM world_central_committee_electorate")
+            return {"open":False,"elected":min(5,len(votes)) if total>=quorum else 0,
+                "votes":total,"quorum":quorum,"members":votes[:5] if total>=quorum else []}
+
+    def central_committee_status(self):
+        with self.lock:
+            state=dict(self.conn.execute("SELECT * FROM world_central_committee_state WHERE state_id=1").fetchone())
+            members=[dict(x) for x in self.conn.execute("""SELECT m.user_id,m.elected_at,m.votes,p.full_name,p.username
+                FROM world_central_committee_members m JOIN players p ON p.user_id=m.user_id
+                ORDER BY m.votes DESC,m.user_id""").fetchall()]
+            candidates=[dict(x) for x in self.conn.execute("""SELECT c.user_id,c.manifesto,p.full_name,p.username
+                FROM world_central_committee_candidates c JOIN players p ON p.user_id=c.user_id
+                ORDER BY c.nominated_at""").fetchall()]
+            return state,members,candidates
+
     def _government_candidacy_requirements(self, c, user_id: int, now: int, country: str):
         player = _player(c, user_id)
         account_days = max(0, now - player["created_at"]) // 86400
@@ -1823,11 +1970,12 @@ class Database:
             c.execute("DELETE FROM world_leadership_votes WHERE office_key=?", (office,))
             c.execute("DELETE FROM world_government_electorate WHERE office_key=?", (office,))
             if office == "secretary_general":
+                committee = c.execute("SELECT COUNT(*) FROM world_central_committee_members").fetchone()[0]
+                if committee < 1:
+                    raise GameError("ابتدا باید کمیته مرکزی انتخاب شود؛ نامزدهای کمیته مرکزی را ثبت و انتخابات آن را برگزار کن.")
                 c.execute(
                     """INSERT INTO world_government_electorate(office_key,user_id)
-                       SELECT ?,m.user_id FROM world_party_members m
-                       JOIN world_parties p ON p.party_id=m.party_id
-                       WHERE p.is_system=1 AND p.status='active'""", (office,)
+                       SELECT ?,user_id FROM world_central_committee_members""", (office,)
                 )
             else:
                 c.execute(
@@ -1854,6 +2002,9 @@ class Database:
             ).fetchone()
             if eligible is None:
                 raise GameError("نام تو در فهرست رأی‌دهندگان این انتخابات ثبت نشده است.")
+            ok, reason = self._voter_eligibility(c,voter_id,now,self.government_country(c))
+            if not ok:
+                raise GameError(reason)
             candidate = c.execute(
                 "SELECT 1 FROM world_leadership_candidates WHERE office_key=? AND user_id=?",
                 (office, candidate_id)
@@ -1999,6 +2150,9 @@ class Database:
             ).fetchone()
             if eligible is None:
                 raise GameError("نام تو در فهرست رأی‌دهندگان استیضاح ثبت نشده است.")
+            ok, reason = self._voter_eligibility(c,voter_id,now,self.government_country(c))
+            if not ok:
+                raise GameError(reason)
             c.execute(
                 """INSERT INTO world_recall_votes(voter_id,target_id,vote,voted_at)
                    VALUES(?,?,?,?) ON CONFLICT(voter_id) DO UPDATE SET
