@@ -765,7 +765,9 @@ class Database:
             c.execute("DELETE FROM world_political_electorate")
             citizens = c.execute("SELECT user_id FROM players").fetchall()
             for citizen in citizens:
-                eligible, _ = self._voter_eligibility(c, citizen["user_id"], now, country)
+                # Constitutional referendums are open to all qualified citizens,
+                # regardless of party membership in the current USSR regime.
+                eligible, _ = self._voter_eligibility(c, citizen["user_id"], now, "russia")
                 if eligible:
                     c.execute("INSERT INTO world_political_electorate(user_id) VALUES(?)", (citizen["user_id"],))
             members = c.execute("SELECT COUNT(*) FROM world_political_electorate").fetchone()[0]
