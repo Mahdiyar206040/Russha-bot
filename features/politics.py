@@ -9,7 +9,7 @@ REFERENDUM_SECONDS = 24 * 60 * 60
 
 
 def _country(country: str) -> str:
-    return "اتحاد جماهیر شوروی 🇷🇺" if country == "ussr" else "فدراسیون روسیه 🇷🇺"
+    return "اتحاد جماهیر شوروی 🚩" if country == "ussr" else "فدراسیون روسیه 🇷🇺"
 
 
 def _target(country: str) -> str:
