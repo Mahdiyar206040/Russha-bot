@@ -1984,7 +1984,7 @@ class Database:
                 (state["recall_target_id"],)
             ).fetchone()
             yes, no, total = votes["yes_count"] or 0, votes["no_count"] or 0, votes["total"] or 0
-            quorum = max(2, (electorate + 4) // 5) if electorate else 1
+            quorum = max(2, (electorate + 4) // 5) if electorate >= 4 else 1
             passed = total >= quorum and yes > no
             if passed:
                 c.execute(
