@@ -794,6 +794,29 @@ class Database:
             c.execute("DELETE FROM world_political_campaigns")
             c.execute("DELETE FROM world_political_votes")
             c.execute("DELETE FROM world_political_electorate")
+            if passed and new_country != old_country:
+                government = c.execute(
+                    "SELECT leader_id FROM world_government_state WHERE state_id=1"
+                ).fetchone()
+                if government and government["leader_id"] is not None:
+                    c.execute(
+                        """UPDATE world_government_history SET ended_at=?,
+                           end_reason='تغییر نظام حکومتی' WHERE ended_at=0""", (now,)
+                    )
+                c.execute(
+                    """UPDATE world_government_state SET election_opened_at=0,
+                       election_closes_at=0,election_office='',leader_id=NULL,
+                       term_started_at=0,term_ends_at=0,recall_target_id=NULL,
+                       recall_opened_at=0,recall_closes_at=0,recall_used=0
+                       WHERE state_id=1"""
+                )
+                c.execute("DELETE FROM world_cabinet")
+                c.execute("DELETE FROM world_leadership_candidates")
+                c.execute("DELETE FROM world_leadership_votes")
+                c.execute("DELETE FROM world_government_electorate")
+                c.execute("DELETE FROM world_recall_votes")
+                c.execute("DELETE FROM world_recall_electorate")
+                c.execute("DELETE FROM world_national_positions WHERE position_key='leader'")
             return old_country, new_country, change, stay, quorum, passed, eligible
 
 
@@ -1035,16 +1058,21 @@ class Database:
             raise GameError("گزارش باید بین ۱۰ تا ۵۰۰ نویسه باشد.")
         with self.tx() as c:
             _player(c, user_id)
+            cabinet = c.execute(
+                """SELECT portfolio FROM world_cabinet WHERE user_id=?
+                   ORDER BY appointed_at DESC LIMIT 1""", (user_id,)
+            ).fetchone()
             position = c.execute(
                 "SELECT position_key FROM world_national_positions WHERE user_id=?",
                 (user_id,)
             ).fetchone()
-            if position is None:
-                raise GameError("فقط مسئول منتخب کشور می‌تواند گزارش وزارتخانه ثبت کند.")
+            role_key = cabinet["portfolio"] if cabinet else (position["position_key"] if position else None)
+            if role_key is None:
+                raise GameError("فقط وزیر یا مسئول منتخب کشور می‌تواند گزارش وزارتخانه ثبت کند.")
             c.execute(
                 """INSERT INTO world_ministry_reports (role_key, user_id, body, created_at)
                    VALUES (?, ?, ?, ?)""",
-                (position["position_key"], user_id, body, now)
+                (role_key, user_id, body, now)
             )
             return c.execute("SELECT last_insert_rowid()").fetchone()[0]
 
