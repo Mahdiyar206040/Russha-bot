@@ -13,7 +13,7 @@ class GovernmentTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Database(os.path.join(self.temp.name, "government.sqlite3"))
-        for uid in (11, 22, 33, 44):
+        for uid in (11, 22, 33, 44, 55, 66):
             self.db.touch(uid, f"user{uid}", f"User {uid}", -100)
 
     def tearDown(self):
@@ -35,10 +35,10 @@ class GovernmentTests(unittest.TestCase):
         self.assertEqual((state["leader_id"], leader["user_id"], country), (11, 11, "russia"))
 
     def test_federation_has_max_five_parties(self):
-        for i in range(5):
-            self.db.create_national_party(11 + i, f"حزب شماره {i}", "برنامه توسعه پایدار و علمی", 100 + i)
+        for i, uid in enumerate((11, 22, 33, 44, 55)):
+            self.db.create_national_party(uid, f"حزب شماره {i}", "برنامه توسعه پایدار و علمی", 100 + i)
         with self.assertRaises(GameError):
-            self.db.create_national_party(44, "حزب ششم", "برنامه توسعه پایدار و علمی", 200)
+            self.db.create_national_party(66, "حزب ششم", "برنامه توسعه پایدار و علمی", 200)
 
     def test_ussr_requires_communist_party_for_candidates_and_voters(self):
         self.db.conn.execute("UPDATE world_political_state SET country='ussr' WHERE state_id=1")
