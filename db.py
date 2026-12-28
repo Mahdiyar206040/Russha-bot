@@ -1803,7 +1803,7 @@ class Database:
                 ).fetchone()[0]
             else:
                 electorate = c.execute("SELECT COUNT(*) FROM players").fetchone()[0]
-            quorum = max(1, (electorate + 4) // 5)
+            quorum = max(2, (electorate + 4) // 5) if electorate >= 2 else 1
             if counts and total_votes >= quorum:
                 winner = counts[0]
                 term_end = now + 14 * 86400
