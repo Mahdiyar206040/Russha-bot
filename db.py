@@ -1824,7 +1824,7 @@ class Database:
                 "SELECT COUNT(*) FROM world_government_electorate WHERE office_key=?",
                 (office,)
             ).fetchone()[0]
-            quorum = max(2, (electorate + 4) // 5) if electorate >= 4 else max(1, electorate)
+            quorum = max(2, (electorate + 4) // 5) if electorate >= 4 else 1
             if counts and total_votes >= quorum:
                 winner = counts[0]
                 term_end = now + 14 * 86400
