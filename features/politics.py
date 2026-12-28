@@ -26,16 +26,16 @@ async def political_status(c: Ctx) -> None:
     message = (
         f"{head('🌍', 'وضعیت سیاسی سراسری')}\n"
         f"کشور فعلی همه بازیکنان: <b>{_country(country)}</b>\n"
-        f"مشارکت‌های جنبش: <b>{state['movement_points']}/{MOVEMENT_REQUIRED}</b>\n"
-        f"بازیکنان ثبت‌نام‌شده: <b>{players}</b>\n"
+        f"✊ مشارکت‌های جنبش: <b>{state['movement_points']}/{MOVEMENT_REQUIRED}</b>\n"
+        f"👥 بازیکنان ثبت‌نام‌شده: <b>{players}</b>\n"
     )
     if state["referendum_closes_at"] > int(time.time()):
         remaining = state["referendum_closes_at"] - int(time.time())
         message += (
             "\n🗳️ <b>همه‌پرسی سراسری فعال است</b>\n"
-            f"تغییر وضعیت: <b>{change}</b> رأی\n"
-            f"حفظ وضعیت فعلی: <b>{stay}</b> رأی\n"
-            f"زمان باقی‌مانده: <b>{remaining // 3600} ساعت</b>\n"
+            f"🔄 تغییر وضعیت: <b>{change}</b> رأی\n"
+            f"🛡️ حفظ وضعیت فعلی: <b>{stay}</b> رأی\n"
+            f"⏱ زمان باقی‌مانده: <b>{remaining // 3600} ساعت</b>\n"
             "برای تغییر: <b>رأی تغییر</b> | برای حفظ: <b>رأی حفظ</b>"
         )
     elif state["referendum_closes_at"] != 0:
@@ -49,11 +49,11 @@ async def political_status(c: Ctx) -> None:
 async def contribute(c: Ctx) -> None:
     points = c.db.contribute_global_movement(c.user.id, int(time.time()))
     remaining = max(0, MOVEMENT_REQUIRED - points)
-    message = f"✊ مشارکت سراسری ثبت شد!\nپیشرفت جنبش: <b>{points}/{MOVEMENT_REQUIRED}</b>"
+    message = f"🎉 مشارکت سراسری ثبت شد!\n📊 پیشرفت جنبش: <b>{points}/{MOVEMENT_REQUIRED}</b>"
     if remaining:
-        message += f"\nبرای آغاز همه‌پرسی هنوز <b>{remaining}</b> مشارکت دیگه لازمه."
+        message += f"\n⏳ برای آغاز همه‌پرسی هنوز <b>{remaining}</b> مشارکت دیگه لازمه."
     else:
-        message += "\nاکنون هر بازیکنی می‌تونه بنویسه: <b>آغاز همه‌پرسی</b>"
+        message += "\n🚀 اکنون هر بازیکنی می‌تونه بنویسه: <b>آغاز همه‌پرسی</b>"
     await c.reply(message)
 
 
@@ -66,23 +66,23 @@ async def start_referendum(c: Ctx) -> None:
         f"{head('🗳️', 'همه‌پرسی سراسری آغاز شد')}\n"
         f"موضوع: <b>{_target(country)}</b>\n"
         f"فهرست رأی‌دهندگان هنگام شروع ثابت شد: <b>{electorate}</b> بازیکن\n"
-        "برای موافقت بنویس: <b>رأی تغییر</b>\n"
-        "برای مخالفت بنویس: <b>رأی حفظ</b>\n"
-        "هر بازیکن فقط یک رأی دارد و تا پایان مهلت می‌تواند رأی خود را تغییر دهد.\n"
-        "مهلت رأی‌گیری: <b>۲۴ ساعت</b>"
+        "✅ برای موافقت بنویس: <b>رأی تغییر</b>\n"
+        "🛡️ برای مخالفت بنویس: <b>رأی حفظ</b>\n"
+        "📌 هر بازیکن فقط یک رأی دارد و تا پایان مهلت می‌تواند رأی خود را تغییر دهد.\n"
+        "⏱ مهلت رأی‌گیری: <b>۲۴ ساعت</b>"
     )
 
 
 @text_command(r"(?:رأی تغییر|رای تغییر)")
 async def vote_change(c: Ctx) -> None:
     change, stay, _ = c.db.cast_global_political_vote(c.user.id, "change", int(time.time()))
-    await c.reply(f"✅ رأی موافق تغییر سراسری ثبت شد.\nتغییر: <b>{change}</b> | حفظ: <b>{stay}</b>")
+    await c.reply(f"🗳️ رأی موافق تغییر سراسری ثبت شد.\nتغییر: <b>{change}</b> | حفظ: <b>{stay}</b>")
 
 
 @text_command(r"(?:رأی حفظ|رای حفظ)")
 async def vote_stay(c: Ctx) -> None:
     change, stay, _ = c.db.cast_global_political_vote(c.user.id, "stay", int(time.time()))
-    await c.reply(f"✅ رأی به حفظ وضعیت سراسری ثبت شد.\nتغییر: <b>{change}</b> | حفظ: <b>{stay}</b>")
+    await c.reply(f"🗳️ رأی به حفظ وضعیت سراسری ثبت شد.\nتغییر: <b>{change}</b> | حفظ: <b>{stay}</b>")
 
 
 @text_command(r"(?:نتیجه همه‌پرسی|نتیجه همه پرسی)")
