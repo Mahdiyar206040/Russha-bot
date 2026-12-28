@@ -1730,6 +1730,51 @@ class Database:
             state = c.execute("SELECT * FROM world_government_state WHERE state_id=1").fetchone()
         return state
 
+    def _government_candidacy_requirements(self, c, user_id: int, now: int, country: str):
+        player = _player(c, user_id)
+        account_days = max(0, now - player["created_at"]) // 86400
+        reputation = int(player["reputation"])
+        activity_count = c.execute(
+            """SELECT
+                 COALESCE((SELECT SUM(contributions) FROM world_national_contributions WHERE user_id=?),0)
+               + COALESCE((SELECT SUM(contributions) FROM world_project_contributions WHERE user_id=?),0)
+               + COALESCE((SELECT SUM(contributions) FROM world_technology_contributions WHERE user_id=?),0)
+               + COALESCE((SELECT SUM(contributions) FROM world_space_contributions WHERE user_id=?),0)
+               + COALESCE((SELECT COUNT(*) FROM world_media_posts WHERE user_id=?),0)
+               + COALESCE((SELECT COUNT(*) FROM world_media_reactions WHERE user_id=?),0)""",
+            (user_id, user_id, user_id, user_id, user_id, user_id)
+        ).fetchone()[0]
+        party = c.execute(
+            """SELECT p.party_id,p.name,p.is_system FROM world_party_members m
+               JOIN world_parties p ON p.party_id=m.party_id
+               WHERE m.user_id=? AND p.status='active'""", (user_id,)
+        ).fetchone()
+        reasons = []
+        if account_days < 7:
+            reasons.append(f"سابقه شهروندی: {account_days}/7 روز")
+        if reputation < 30:
+            reasons.append(f"شهرت: {reputation}/30")
+        if activity_count < 5:
+            reasons.append(f"فعالیت ملی: {activity_count}/5")
+        if party is None:
+            reasons.append("عضویت در حزب مجاز")
+        elif country == "ussr" and not party["is_system"]:
+            reasons.append("عضویت در حزب کمونیست")
+        elif country == "russia" and party["is_system"]:
+            reasons.append("عضویت در یکی از احزاب فدرال")
+        return {
+            "eligible": not reasons, "reasons": reasons,
+            "account_days": account_days, "reputation": reputation,
+            "activity_count": activity_count,
+            "party_name": party["name"] if party else None,
+            "party_id": party["party_id"] if party else None,
+        }
+
+    def government_candidacy_status(self, user_id: int, now: int):
+        with self.lock:
+            country = self.government_country()
+            return self._government_candidacy_requirements(self.conn, user_id, now, country)
+
     def nominate_government_leader(self, user_id: int, manifesto: str, now: int):
         manifesto = " ".join(manifesto.split()).strip()
         if not 12 <= len(manifesto) <= 400:
@@ -1743,17 +1788,13 @@ class Database:
                 raise GameError("مهلت انتخابات قبلی تمام شده؛ ابتدا «وضعیت انتخابات» را اجرا کن تا نتیجه نهایی شود.")
             country = self.government_country(c)
             office = "secretary_general" if country == "ussr" else "president"
-            member = c.execute(
-                """SELECT p.party_id,p.is_system FROM world_party_members m
-                   JOIN world_parties p ON p.party_id=m.party_id
-                   WHERE m.user_id=? AND p.status='active'""", (user_id,)
-            ).fetchone()
-            if member is None:
-                raise GameError("برای نامزدی باید ابتدا عضو یکی از احزاب مجاز شوی.")
-            if country == "ussr" and not member["is_system"]:
-                raise GameError("نامزدی دبیرکلی فقط برای اعضای حزب کمونیست مجاز است.")
-            if country == "russia" and member["is_system"]:
-                raise GameError("در فدراسیون باید عضو یکی از احزاب فدرال باشی.")
+            eligibility = self._government_candidacy_requirements(c, user_id, now, country)
+            if not eligibility["eligible"]:
+                raise GameError(
+                    "شرایط نامزدی کامل نیست: " + "؛ ".join(eligibility["reasons"])
+                    + ". برای بررسی جزئیات بنویس «شرایط نامزدی»."
+                )
+            member = {"party_id": eligibility["party_id"]}
             c.execute(
                 """INSERT INTO world_leadership_candidates
                    (office_key,user_id,party_id,manifesto,nominated_at) VALUES(?,?,?,?,?)
