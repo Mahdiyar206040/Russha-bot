@@ -388,8 +388,10 @@ class Database:
         with self.tx() as c:
             c.execute("INSERT OR IGNORE INTO political_state (chat_id) VALUES (?)", (chat_id,))
             state = c.execute("SELECT * FROM political_state WHERE chat_id=?", (chat_id,)).fetchone()
-            if state["referendum_closes_at"] > now:
-                raise GameError("همه‌پرسی در جریانه؛ فعلاً امکان مشارکت در جنبش نیست.")
+            if state["referendum_closes_at"] != 0:
+                if state["referendum_closes_at"] > now:
+                    raise GameError("همه‌پرسی در جریانه؛ فعلاً امکان مشارکت در جنبش نیست.")
+                raise GameError("مهلت همه‌پرسی تمام شده؛ ابتدا «نتیجه همه‌پرسی» را اعلام کنید.")
             if c.execute("SELECT 1 FROM group_members WHERE chat_id=? AND user_id=?", (chat_id, user_id)).fetchone() is None:
                 raise GameError("برای شرکت در این مسیر سیاسی باید عضو همین گروه باشی.")
             previous = c.execute(
@@ -415,8 +417,10 @@ class Database:
         with self.tx() as c:
             c.execute("INSERT OR IGNORE INTO political_state (chat_id) VALUES (?)", (chat_id,))
             state = c.execute("SELECT * FROM political_state WHERE chat_id=?", (chat_id,)).fetchone()
-            if state["referendum_closes_at"] > now:
-                raise GameError("همه‌پرسی از قبل شروع شده؛ ابتدا نتیجه‌ی آن مشخص بشه.")
+            if state["referendum_closes_at"] != 0:
+                if state["referendum_closes_at"] > now:
+                    raise GameError("همه‌پرسی از قبل شروع شده؛ ابتدا نتیجه‌ی آن مشخص بشه.")
+                raise GameError("همه‌پرسی قبلی پایان یافته؛ ابتدا «نتیجه همه‌پرسی» را اعلام کنید.")
             if state["movement_points"] < required_points:
                 raise GameError(f"برای شروع همه‌پرسی هنوز {required_points - state['movement_points']} مشارکت دیگه لازمه.")
             members = c.execute("SELECT COUNT(*) FROM group_members WHERE chat_id=?", (chat_id,)).fetchone()[0]
