@@ -59,8 +59,30 @@ MIGRATIONS: list[list[str]] = [
             last_collect_at INTEGER NOT NULL)""",
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     ],
-    # v4 به بعد: مثلاً
-    # ["ALTER TABLE players ADD COLUMN some_new_column INTEGER NOT NULL DEFAULT 0"],
+    # v4: مسیر سیاسی گروه؛ داده‌های اقتصادی بازیکنان دست‌نخورده می‌مانند
+    [
+        """CREATE TABLE political_state (
+            chat_id INTEGER PRIMARY KEY,
+            country TEXT NOT NULL DEFAULT 'russia',
+            movement_points INTEGER NOT NULL DEFAULT 0,
+            referendum_opened_at INTEGER NOT NULL DEFAULT 0,
+            referendum_closes_at INTEGER NOT NULL DEFAULT 0,
+            last_result TEXT NOT NULL DEFAULT ''
+        )""",
+        """CREATE TABLE political_campaigns (
+            chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            last_contributed_at INTEGER NOT NULL DEFAULT 0,
+            contributions INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (chat_id, user_id)
+        )""",
+        """CREATE TABLE political_votes (
+            chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            vote TEXT NOT NULL CHECK(vote IN ('change', 'stay')),
+            voted_at INTEGER NOT NULL,
+            PRIMARY KEY (chat_id, user_id)
+        )""",
+        "CREATE INDEX idx_political_votes_chat ON political_votes (chat_id, vote)"
+    ],
 ]
 
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
@@ -347,3 +369,108 @@ class Database:
             c.execute("UPDATE players SET coins=coins+?-? WHERE user_id=?", (pending, cost, user_id))
             c.execute("UPDATE machines SET level=level+1, last_collect_at=? WHERE user_id=?", (now, user_id))
             return m["level"] + 1, cost, pending
+
+
+    # ---------------- مسیر سیاسی گروه ----------------
+    def political_status(self, chat_id: int):
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO political_state (chat_id) VALUES (?)", (chat_id,))
+            state = c.execute("SELECT * FROM political_state WHERE chat_id=?", (chat_id,)).fetchone()
+            votes = c.execute(
+                "SELECT vote, COUNT(*) AS n FROM political_votes WHERE chat_id=? GROUP BY vote",
+                (chat_id,)
+            ).fetchall()
+            tally = {row["vote"]: row["n"] for row in votes}
+            members = c.execute("SELECT COUNT(*) FROM group_members WHERE chat_id=?", (chat_id,)).fetchone()[0]
+            return dict(state), tally.get("change", 0), tally.get("stay", 0), members
+
+    def contribute_political_movement(self, chat_id: int, user_id: int, now: int, cooldown: int = 86400):
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO political_state (chat_id) VALUES (?)", (chat_id,))
+            state = c.execute("SELECT * FROM political_state WHERE chat_id=?", (chat_id,)).fetchone()
+            if state["referendum_closes_at"] > now:
+                raise GameError("همه‌پرسی در جریانه؛ فعلاً امکان مشارکت در جنبش نیست.")
+            if c.execute("SELECT 1 FROM group_members WHERE chat_id=? AND user_id=?", (chat_id, user_id)).fetchone() is None:
+                raise GameError("برای شرکت در این مسیر سیاسی باید عضو همین گروه باشی.")
+            previous = c.execute(
+                "SELECT last_contributed_at FROM political_campaigns WHERE chat_id=? AND user_id=?",
+                (chat_id, user_id)
+            ).fetchone()
+            if previous and previous["last_contributed_at"] + cooldown > now:
+                remaining = previous["last_contributed_at"] + cooldown - now
+                raise GameError(f"مشارکت بعدی‌ات تا {remaining // 3600} ساعت و {(remaining % 3600) // 60} دقیقه دیگه ممکنه.")
+            c.execute(
+                """INSERT INTO political_campaigns (chat_id, user_id, last_contributed_at, contributions)
+                   VALUES (?, ?, ?, 1)
+                   ON CONFLICT(chat_id, user_id) DO UPDATE SET
+                   last_contributed_at=excluded.last_contributed_at,
+                   contributions=political_campaigns.contributions+1""",
+                (chat_id, user_id, now)
+            )
+            c.execute("UPDATE political_state SET movement_points=movement_points+1 WHERE chat_id=?", (chat_id,))
+            points = c.execute("SELECT movement_points FROM political_state WHERE chat_id=?", (chat_id,)).fetchone()[0]
+            return points
+
+    def start_political_referendum(self, chat_id: int, now: int, required_points: int = 5, duration: int = 86400):
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO political_state (chat_id) VALUES (?)", (chat_id,))
+            state = c.execute("SELECT * FROM political_state WHERE chat_id=?", (chat_id,)).fetchone()
+            if state["referendum_closes_at"] > now:
+                raise GameError("همه‌پرسی از قبل شروع شده؛ ابتدا نتیجه‌ی آن مشخص بشه.")
+            if state["movement_points"] < required_points:
+                raise GameError(f"برای شروع همه‌پرسی هنوز {required_points - state['movement_points']} مشارکت دیگه لازمه.")
+            members = c.execute("SELECT COUNT(*) FROM group_members WHERE chat_id=?", (chat_id,)).fetchone()[0]
+            if members < 2:
+                raise GameError("برای همه‌پرسی حداقل به دو عضو ثبت‌شده در گروه نیاز داریم.")
+            c.execute("DELETE FROM political_votes WHERE chat_id=?", (chat_id,))
+            c.execute(
+                "UPDATE political_state SET referendum_opened_at=?, referendum_closes_at=? WHERE chat_id=?",
+                (now, now + duration, chat_id)
+            )
+            return now + duration, state["country"]
+
+    def cast_political_vote(self, chat_id: int, user_id: int, vote: str, now: int):
+        if vote not in ("change", "stay"):
+            raise GameError("نوع رأی معتبر نیست.")
+        with self.tx() as c:
+            state = c.execute("SELECT * FROM political_state WHERE chat_id=?", (chat_id,)).fetchone()
+            if state is None or state["referendum_closes_at"] <= now:
+                raise GameError("همه‌پرسی فعالی وجود نداره یا زمانش تموم شده.")
+            if c.execute("SELECT 1 FROM group_members WHERE chat_id=? AND user_id=?", (chat_id, user_id)).fetchone() is None:
+                raise GameError("فقط اعضای همین گروه می‌تونن رأی بدن.")
+            c.execute(
+                """INSERT INTO political_votes (chat_id, user_id, vote, voted_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(chat_id, user_id) DO UPDATE SET vote=excluded.vote, voted_at=excluded.voted_at""",
+                (chat_id, user_id, vote, now)
+            )
+            rows = c.execute(
+                "SELECT vote, COUNT(*) AS n FROM political_votes WHERE chat_id=? GROUP BY vote", (chat_id,)
+            ).fetchall()
+            tally = {row["vote"]: row["n"] for row in rows}
+            return tally.get("change", 0), tally.get("stay", 0), state["country"]
+
+    def finalize_political_referendum(self, chat_id: int, now: int):
+        with self.tx() as c:
+            state = c.execute("SELECT * FROM political_state WHERE chat_id=?", (chat_id,)).fetchone()
+            if state is None or state["referendum_closes_at"] == 0:
+                raise GameError("هنوز همه‌پرسی‌ای برگزار نشده.")
+            if now < state["referendum_closes_at"]:
+                remaining = state["referendum_closes_at"] - now
+                raise GameError(f"مهلت رأی‌گیری هنوز تموم نشده؛ {remaining // 3600} ساعت و {(remaining % 3600) // 60} دقیقه باقی مونده.")
+            rows = c.execute(
+                "SELECT vote, COUNT(*) AS n FROM political_votes WHERE chat_id=? GROUP BY vote", (chat_id,)
+            ).fetchall()
+            tally = {row["vote"]: row["n"] for row in rows}
+            change, stay = tally.get("change", 0), tally.get("stay", 0)
+            members = c.execute("SELECT COUNT(*) FROM group_members WHERE chat_id=?", (chat_id,)).fetchone()[0]
+            quorum = max(1, (members + 1) // 2)
+            passed = change > stay and change + stay >= quorum
+            new_country = ("ussr" if state["country"] == "russia" else "russia") if passed else state["country"]
+            result = "passed" if passed else "failed"
+            c.execute(
+                """UPDATE political_state SET country=?, movement_points=0,
+                   referendum_closes_at=0, last_result=? WHERE chat_id=?""",
+                (new_country, result, chat_id)
+            )
+            c.execute("DELETE FROM political_campaigns WHERE chat_id=?", (chat_id,))
+            return new_country, change, stay, quorum, passed
