@@ -10,17 +10,15 @@ COUNTRY_NAMES = {
 }
 ROLE_NAMES = {
     "russia": {
-        "leader": "رئیس دولت فدرال",
         "science": "وزیر علم و نوآوری",
         "infrastructure": "وزیر زیرساخت",
     },
     "ussr": {
-        "leader": "دبیرکل شورای عالی",
         "science": "رئیس کمیته علوم",
         "infrastructure": "رئیس کمیته صنعت و زیرساخت",
     },
 }
-ROLE_KEYS = {"رئیس": "leader", "علم": "science", "زیرساخت": "infrastructure"}
+ROLE_KEYS = {"علم": "science", "زیرساخت": "infrastructure"}
 
 
 def _metric(label: str, value: int) -> str:
@@ -82,7 +80,7 @@ async def national_contribution(c: Ctx) -> None:
     )
 
 
-@text_command(r"نامزدی ملی (رئیس|علم|زیرساخت)")
+@text_command(r"نامزدی ملی (علم|زیرساخت)")
 async def nominate_national(c: Ctx) -> None:
     role = ROLE_KEYS[c.match.group(1)]
     count = c.db.nominate_national(c.user.id, role, int(time.time()))
@@ -93,7 +91,7 @@ async def nominate_national(c: Ctx) -> None:
     )
 
 
-@text_command(r"نامزدهای ملی (رئیس|علم|زیرساخت)")
+@text_command(r"نامزدهای ملی (علم|زیرساخت)")
 async def list_national_candidates(c: Ctx) -> None:
     role = ROLE_KEYS[c.match.group(1)]
     political, _, _, _ = c.db.global_political_status()
@@ -114,7 +112,7 @@ async def list_national_candidates(c: Ctx) -> None:
     )
 
 
-@text_command(r"رأی ملی (رئیس|علم|زیرساخت) (\d+)")
+@text_command(r"رأی ملی (علم|زیرساخت) (\d+)")
 async def vote_national(c: Ctx) -> None:
     role = ROLE_KEYS[c.match.group(1)]
     candidate_id = int(c.match.group(2))
