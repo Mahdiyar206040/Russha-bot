@@ -110,6 +110,32 @@ MIGRATIONS: list[list[str]] = [
     ],
 ]
 
+    # v6: national dashboard and daily civic participation
+    [
+        """CREATE TABLE world_national_state (
+            state_id INTEGER PRIMARY KEY CHECK(state_id = 1),
+            development INTEGER NOT NULL DEFAULT 0,
+            science INTEGER NOT NULL DEFAULT 0,
+            infrastructure INTEGER NOT NULL DEFAULT 0,
+            public_trust INTEGER NOT NULL DEFAULT 0,
+            total_contributions INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        )""",
+        "INSERT OR IGNORE INTO world_national_state (state_id) VALUES (1)",
+        """CREATE TABLE world_national_contributions (
+            user_id INTEGER PRIMARY KEY,
+            last_contributed_at INTEGER NOT NULL DEFAULT 0,
+            contributions INTEGER NOT NULL DEFAULT 0
+        )""",
+        """CREATE TABLE world_national_positions (
+            position_key TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            appointed_at INTEGER NOT NULL,
+            appointed_by INTEGER NOT NULL
+        )""",
+        "CREATE INDEX idx_national_positions_user ON world_national_positions (user_id)"
+    ],
+
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
 
 
@@ -498,3 +524,62 @@ class Database:
             c.execute("DELETE FROM world_political_votes")
             c.execute("DELETE FROM world_political_electorate")
             return old_country, new_country, change, stay, quorum, passed, eligible
+
+
+    # ---------------- داشبورد و مشارکت ملی ----------------
+    def national_dashboard(self):
+        with self.lock:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO world_national_state (state_id) VALUES (1)"
+            )
+            state = self.conn.execute(
+                "SELECT * FROM world_national_state WHERE state_id=1"
+            ).fetchone()
+            positions = self.conn.execute(
+                """SELECT n.position_key, n.user_id, p.username, p.full_name
+                   FROM world_national_positions n
+                   LEFT JOIN players p ON p.user_id=n.user_id
+                   ORDER BY n.position_key"""
+            ).fetchall()
+            active_players = self.conn.execute(
+                "SELECT COUNT(*) FROM players"
+            ).fetchone()[0]
+            return dict(state), [dict(row) for row in positions], active_players
+
+    def contribute_nationally(self, user_id: int, now: int, cooldown: int = 86400):
+        with self.tx() as c:
+            if c.execute("SELECT 1 FROM players WHERE user_id=?", (user_id,)).fetchone() is None:
+                raise GameError("ابتدا با نوشتن «پریویت» ثبت‌نام کن.")
+            political = c.execute(
+                "SELECT country FROM world_political_state WHERE state_id=1"
+            ).fetchone()
+            country = political["country"] if political else "russia"
+            previous = c.execute(
+                "SELECT last_contributed_at FROM world_national_contributions WHERE user_id=?",
+                (user_id,)
+            ).fetchone()
+            if previous and previous["last_contributed_at"] + cooldown > now:
+                remaining = previous["last_contributed_at"] + cooldown - now
+                raise GameError(
+                    f"مشارکت ملی بعدی‌ات تا {remaining // 3600} ساعت و "
+                    f"{(remaining % 3600) // 60} دقیقه دیگه ممکنه."
+                )
+            c.execute(
+                """INSERT INTO world_national_contributions
+                   (user_id, last_contributed_at, contributions) VALUES (?, ?, 1)
+                   ON CONFLICT(user_id) DO UPDATE SET
+                   last_contributed_at=excluded.last_contributed_at,
+                   contributions=world_national_contributions.contributions+1""",
+                (user_id, now)
+            )
+            c.execute(
+                """UPDATE world_national_state SET development=development+1,
+                   science=science+1, infrastructure=infrastructure+1,
+                   public_trust=public_trust+1,
+                   total_contributions=total_contributions+1, updated_at=?
+                   WHERE state_id=1""", (now,)
+            )
+            state = dict(c.execute(
+                "SELECT * FROM world_national_state WHERE state_id=1"
+            ).fetchone())
+            return country, state
