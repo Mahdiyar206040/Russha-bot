@@ -271,6 +271,48 @@ MIGRATIONS: list[list[str]] = [
     ],
 ]
 
+
+# v11: player goods, peer-to-peer market and public treasury
+MIGRATIONS.append([
+    """CREATE TABLE world_player_inventory (
+        user_id INTEGER NOT NULL,
+        good_key TEXT NOT NULL CHECK(good_key IN ('grain','steel','energy','electronics')),
+        quantity INTEGER NOT NULL DEFAULT 0 CHECK(quantity >= 0),
+        PRIMARY KEY (user_id, good_key),
+        FOREIGN KEY (user_id) REFERENCES players(user_id)
+    )""",
+    """CREATE TABLE world_market_listings (
+        listing_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        seller_id INTEGER NOT NULL,
+        good_key TEXT NOT NULL CHECK(good_key IN ('grain','steel','energy','electronics')),
+        quantity INTEGER NOT NULL CHECK(quantity > 0),
+        remaining INTEGER NOT NULL CHECK(remaining >= 0),
+        unit_price INTEGER NOT NULL CHECK(unit_price > 0),
+        created_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','filled','cancelled'))
+    )""",
+    """CREATE TABLE world_market_trades (
+        trade_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        listing_id INTEGER NOT NULL,
+        buyer_id INTEGER NOT NULL,
+        seller_id INTEGER NOT NULL,
+        good_key TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        unit_price INTEGER NOT NULL,
+        tax INTEGER NOT NULL,
+        total INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE world_economy_state (
+        state_id INTEGER PRIMARY KEY CHECK(state_id=1),
+        treasury INTEGER NOT NULL DEFAULT 0,
+        tax_percent INTEGER NOT NULL DEFAULT 3 CHECK(tax_percent BETWEEN 0 AND 15)
+    )""",
+    "INSERT OR IGNORE INTO world_economy_state(state_id) VALUES (1)",
+    "CREATE INDEX idx_market_active ON world_market_listings(status, good_key, created_at DESC)",
+    "CREATE INDEX idx_market_seller ON world_market_listings(seller_id, status)"
+])
+
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
 
 
@@ -1268,3 +1310,168 @@ class Database:
                 (reward, user_id)
             )
             return reward, p["coins"] + reward
+
+
+    # ---------------- بازار کالا و خزانه عمومی ----------------
+    MARKET_GOODS = {
+        "grain": {"name": "غلات", "cost": 5},
+        "steel": {"name": "فولاد", "cost": 15},
+        "energy": {"name": "انرژی", "cost": 20},
+        "electronics": {"name": "تجهیزات الکترونیکی", "cost": 50},
+    }
+
+    def market_catalog(self):
+        return {key: dict(value) for key, value in self.MARKET_GOODS.items()}
+
+    def market_inventory(self, user_id: int):
+        with self.lock:
+            _player(self.conn, user_id)
+            rows = self.conn.execute(
+                "SELECT good_key, quantity FROM world_player_inventory WHERE user_id=? ORDER BY good_key",
+                (user_id,)
+            ).fetchall()
+            return {row["good_key"]: row["quantity"] for row in rows}
+
+    def produce_goods(self, user_id: int, good_key: str, quantity: int):
+        if good_key not in self.MARKET_GOODS:
+            raise GameError("نوع کالا معتبر نیست.")
+        if not 1 <= quantity <= 1000:
+            raise GameError("مقدار تولید باید بین ۱ تا ۱۰۰۰ واحد باشد.")
+        cost = self.MARKET_GOODS[good_key]["cost"] * quantity
+        with self.tx() as c:
+            p = _player(c, user_id)
+            if p["coins"] < cost:
+                raise GameError(f"برای تولید به {fmt_num(cost)} راشا کوین نیاز داری.")
+            c.execute("UPDATE players SET coins=coins-? WHERE user_id=?", (cost, user_id))
+            c.execute(
+                """INSERT INTO world_player_inventory(user_id, good_key, quantity)
+                   VALUES (?, ?, ?) ON CONFLICT(user_id, good_key) DO UPDATE SET
+                   quantity=world_player_inventory.quantity+excluded.quantity""",
+                (user_id, good_key, quantity)
+            )
+            new_quantity = c.execute(
+                "SELECT quantity FROM world_player_inventory WHERE user_id=? AND good_key=?",
+                (user_id, good_key)
+            ).fetchone()["quantity"]
+            return cost, new_quantity
+
+    def create_market_listing(self, user_id: int, good_key: str, quantity: int, unit_price: int, now: int):
+        if good_key not in self.MARKET_GOODS:
+            raise GameError("نوع کالا معتبر نیست.")
+        if not 1 <= quantity <= 1000:
+            raise GameError("مقدار عرضه باید بین ۱ تا ۱۰۰۰ واحد باشد.")
+        if not 1 <= unit_price <= 1_000_000:
+            raise GameError("قیمت هر واحد باید بین ۱ تا ۱٬۰۰۰٬۰۰۰ راشا کوین باشد.")
+        with self.tx() as c:
+            _player(c, user_id)
+            stock = c.execute(
+                "SELECT quantity FROM world_player_inventory WHERE user_id=? AND good_key=?",
+                (user_id, good_key)
+            ).fetchone()
+            if stock is None or stock["quantity"] < quantity:
+                available = stock["quantity"] if stock else 0
+                raise GameError(f"موجودی کافی نیست؛ فقط {available} واحد داری.")
+            c.execute(
+                "UPDATE world_player_inventory SET quantity=quantity-? WHERE user_id=? AND good_key=?",
+                (quantity, user_id, good_key)
+            )
+            cur = c.execute(
+                """INSERT INTO world_market_listings
+                   (seller_id, good_key, quantity, remaining, unit_price, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (user_id, good_key, quantity, quantity, unit_price, now)
+            )
+            return cur.lastrowid
+
+    def market_listings(self, good_key: Optional[str] = None, limit: int = 20):
+        if good_key is not None and good_key not in self.MARKET_GOODS:
+            raise GameError("نوع کالا معتبر نیست.")
+        with self.lock:
+            sql = """SELECT l.*, p.full_name, p.username
+                     FROM world_market_listings l LEFT JOIN players p ON p.user_id=l.seller_id
+                     WHERE l.status='active' AND l.remaining>0"""
+            args = []
+            if good_key:
+                sql += " AND l.good_key=?"
+                args.append(good_key)
+            sql += " ORDER BY l.unit_price ASC, l.created_at ASC LIMIT ?"
+            args.append(limit)
+            return [dict(row) for row in self.conn.execute(sql, args).fetchall()]
+
+    def buy_market_listing(self, buyer_id: int, listing_id: int, quantity: int, now: int):
+        if not 1 <= quantity <= 1000:
+            raise GameError("مقدار خرید باید بین ۱ تا ۱۰۰۰ واحد باشد.")
+        with self.tx() as c:
+            buyer = _player(c, buyer_id)
+            listing = c.execute(
+                "SELECT * FROM world_market_listings WHERE listing_id=?", (listing_id,)
+            ).fetchone()
+            if listing is None or listing["status"] != "active" or listing["remaining"] <= 0:
+                raise GameError("این آگهی دیگر فعال نیست.")
+            if listing["seller_id"] == buyer_id:
+                raise GameError("نمی‌توانی از آگهی خودت خرید کنی.")
+            if quantity > listing["remaining"]:
+                raise GameError(f"فقط {listing['remaining']} واحد از این آگهی باقی مانده.")
+            total = listing["unit_price"] * quantity
+            if total > buyer["coins"]:
+                raise GameError(f"برای این خرید به {fmt_num(total)} راشا کوین نیاز داری.")
+            economy = c.execute(
+                "SELECT tax_percent FROM world_economy_state WHERE state_id=1"
+            ).fetchone()
+            tax = (total * economy["tax_percent"]) // 100
+            seller_receives = total - tax
+            c.execute("UPDATE players SET coins=coins-? WHERE user_id=?", (total, buyer_id))
+            c.execute("UPDATE players SET coins=coins+? WHERE user_id=?", (seller_receives, listing["seller_id"]))
+            c.execute("UPDATE world_economy_state SET treasury=treasury+? WHERE state_id=1", (tax,))
+            c.execute(
+                """INSERT INTO world_player_inventory(user_id, good_key, quantity)
+                   VALUES (?, ?, ?) ON CONFLICT(user_id, good_key) DO UPDATE SET
+                   quantity=world_player_inventory.quantity+excluded.quantity""",
+                (buyer_id, listing["good_key"], quantity)
+            )
+            remaining = listing["remaining"] - quantity
+            c.execute(
+                "UPDATE world_market_listings SET remaining=?, status=? WHERE listing_id=?",
+                (remaining, "filled" if remaining == 0 else "active", listing_id)
+            )
+            c.execute(
+                """INSERT INTO world_market_trades
+                   (listing_id, buyer_id, seller_id, good_key, quantity, unit_price, tax, total, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (listing_id, buyer_id, listing["seller_id"], listing["good_key"],
+                 quantity, listing["unit_price"], tax, total, now)
+            )
+            return listing["good_key"], quantity, total, tax, seller_receives, remaining
+
+    def cancel_market_listing(self, user_id: int, listing_id: int):
+        with self.tx() as c:
+            listing = c.execute(
+                "SELECT * FROM world_market_listings WHERE listing_id=?", (listing_id,)
+            ).fetchone()
+            if listing is None or listing["status"] != "active":
+                raise GameError("آگهی فعال پیدا نشد.")
+            if listing["seller_id"] != user_id:
+                raise GameError("فقط فروشنده می‌تواند آگهی را لغو کند.")
+            remaining = listing["remaining"]
+            c.execute(
+                """INSERT INTO world_player_inventory(user_id, good_key, quantity)
+                   VALUES (?, ?, ?) ON CONFLICT(user_id, good_key) DO UPDATE SET
+                   quantity=world_player_inventory.quantity+excluded.quantity""",
+                (user_id, listing["good_key"], remaining)
+            )
+            c.execute(
+                "UPDATE world_market_listings SET remaining=0, status='cancelled' WHERE listing_id=?",
+                (listing_id,)
+            )
+            return listing["good_key"], remaining
+
+    def market_economy_status(self):
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT treasury, tax_percent FROM world_economy_state WHERE state_id=1"
+            ).fetchone()
+            trades = self.conn.execute("SELECT COUNT(*) FROM world_market_trades").fetchone()[0]
+            active = self.conn.execute(
+                "SELECT COUNT(*) FROM world_market_listings WHERE status='active' AND remaining>0"
+            ).fetchone()[0]
+            return dict(row), trades, active
