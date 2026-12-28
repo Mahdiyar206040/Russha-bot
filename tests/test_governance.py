@@ -17,7 +17,7 @@ class GovernmentTests(unittest.TestCase):
         for uid in (11, 22, 33, 44, 55, 66):
             self.db.touch(uid, f"user{uid}", f"User {uid}", -100)
         # Fixture citizens meet the candidacy baseline; focused tests verify blocks.
-        self.db.conn.execute("UPDATE players SET created_at=0, reputation=30")
+        self.db.conn.execute("UPDATE players SET created_at=-604800, reputation=30")
         self.db.conn.executemany(
             """INSERT INTO world_national_contributions
                (user_id,last_contributed_at,contributions) VALUES(?,?,?)""",
