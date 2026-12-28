@@ -216,5 +216,20 @@ class NationalDashboardTests(unittest.TestCase):
         self.assertEqual((key, returned), ("grain", 4))
         self.assertEqual(self.db.market_inventory(11)["grain"], 5)
 
+    def test_passed_market_tax_policy_is_applied_only_after_deadline(self):
+        law_id = self.db.propose_national_policy(11, "market_tax", 7, 1_800_000_000, duration=60)
+        self.db.vote_national_law(11, law_id, "yes", 1_800_000_001)
+        self.assertEqual(self.db.current_market_tax(), 3)
+        laws = self.db.national_laws(1_800_000_061)
+        self.assertEqual(laws[0]["status"], "passed")
+        self.assertEqual(self.db.current_market_tax(), 7)
+        self.assertEqual(laws[0]["applied_at"], 1_800_000_061)
+
+    def test_rejected_market_tax_policy_does_not_change_rate(self):
+        law_id = self.db.propose_national_policy(11, "market_tax", 12, 1_800_000_000, duration=60)
+        self.db.vote_national_law(22, law_id, "no", 1_800_000_001)
+        self.db.national_laws(1_800_000_061)
+        self.assertEqual(self.db.current_market_tax(), 3)
+
 if __name__ == "__main__":
     unittest.main()
