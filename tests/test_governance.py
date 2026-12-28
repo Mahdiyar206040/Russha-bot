@@ -91,7 +91,7 @@ class GovernmentTests(unittest.TestCase):
         committee_closes, electorate = self.db.start_central_committee_election(11, 103, duration=60)
         self.assertEqual(electorate, 3)
         self.db.vote_central_committee(11, 22, 104)
-        self.db.vote_central_committee(22, 11, 105)
+        self.db.vote_central_committee(22, 33, 105)
         self.db.vote_central_committee(33, 11, 106)
         committee_result = self.db.resolve_central_committee_election(committee_closes)
         self.assertEqual(committee_result["elected"], 3)
