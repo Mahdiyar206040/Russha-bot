@@ -133,6 +133,23 @@ MIGRATIONS: list[list[str]] = [
         )""",
         "CREATE INDEX idx_national_positions_user ON world_national_positions (user_id)"
     ],
+    # v7: national council nominations and public elections
+    [
+        """CREATE TABLE world_national_nominations (
+            role_key TEXT NOT NULL CHECK(role_key IN ('leader', 'science', 'infrastructure')),
+            user_id INTEGER NOT NULL,
+            nominated_at INTEGER NOT NULL,
+            PRIMARY KEY (role_key, user_id)
+        )""",
+        """CREATE TABLE world_national_votes (
+            role_key TEXT NOT NULL CHECK(role_key IN ('leader', 'science', 'infrastructure')),
+            voter_id INTEGER NOT NULL,
+            candidate_id INTEGER NOT NULL,
+            voted_at INTEGER NOT NULL,
+            PRIMARY KEY (role_key, voter_id)
+        )""",
+        "CREATE INDEX idx_national_votes_candidate ON world_national_votes (role_key, candidate_id)"
+    ],
 ]
 
 _NET = "(p.coins + p.bank_balance + p.invested - p.debt)"
@@ -535,7 +552,9 @@ class Database:
                 "SELECT * FROM world_national_state WHERE state_id=1"
             ).fetchone()
             positions = self.conn.execute(
-                """SELECT n.position_key, n.user_id, p.username, p.full_name
+                """SELECT n.position_key, n.user_id, p.username, p.full_name,
+                          (SELECT COUNT(*) FROM world_national_votes v
+                           WHERE v.role_key=n.position_key AND v.candidate_id=n.user_id) AS votes
                    FROM world_national_positions n
                    LEFT JOIN players p ON p.user_id=n.user_id
                    ORDER BY n.position_key"""
@@ -591,3 +610,82 @@ class Database:
                 "SELECT * FROM world_national_state WHERE state_id=1"
             ).fetchone())
             return country, state
+
+
+    def nominate_national(self, user_id: int, role_key: str, now: int) -> int:
+        if role_key not in {"leader", "science", "infrastructure"}:
+            raise GameError("این مسئولیت ملی معتبر نیست.")
+        with self.tx() as c:
+            _player(c, user_id)
+            c.execute(
+                """INSERT INTO world_national_nominations (role_key, user_id, nominated_at)
+                   VALUES (?, ?, ?) ON CONFLICT(role_key, user_id) DO NOTHING""",
+                (role_key, user_id, now)
+            )
+            return c.execute(
+                "SELECT COUNT(*) FROM world_national_nominations WHERE role_key=?",
+                (role_key,)
+            ).fetchone()[0]
+
+    def national_candidates(self, role_key: str):
+        if role_key not in {"leader", "science", "infrastructure"}:
+            raise GameError("این مسئولیت ملی معتبر نیست.")
+        with self.lock:
+            rows = self.conn.execute(
+                """SELECT n.user_id, p.username, p.full_name,
+                          COUNT(v.voter_id) AS votes
+                   FROM world_national_nominations n
+                   JOIN players p ON p.user_id=n.user_id
+                   LEFT JOIN world_national_votes v
+                     ON v.role_key=n.role_key AND v.candidate_id=n.user_id
+                   WHERE n.role_key=?
+                   GROUP BY n.user_id, p.username, p.full_name
+                   ORDER BY votes DESC, n.nominated_at ASC, n.user_id ASC""",
+                (role_key,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def vote_national(self, voter_id: int, role_key: str, candidate_id: int, now: Optional[int] = None):
+        if role_key not in {"leader", "science", "infrastructure"}:
+            raise GameError("این مسئولیت ملی معتبر نیست.")
+        with self.tx() as c:
+            _player(c, voter_id)
+            candidate = c.execute(
+                """SELECT 1 FROM world_national_nominations
+                   WHERE role_key=? AND user_id=?""", (role_key, candidate_id)
+            ).fetchone()
+            if candidate is None:
+                raise GameError("این بازیکن برای آن مسئولیت نامزد نشده است.")
+            if voter_id == candidate_id:
+                raise GameError("نمی‌توانی به خودت رأی بدهی.")
+            c.execute(
+                """INSERT INTO world_national_votes (role_key, voter_id, candidate_id, voted_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(role_key, voter_id) DO UPDATE SET
+                   candidate_id=excluded.candidate_id, voted_at=excluded.voted_at""",
+                (role_key, voter_id, candidate_id, now or int(time.time()))
+            )
+            winner = c.execute(
+                """SELECT candidate_id, COUNT(*) AS votes
+                   FROM world_national_votes WHERE role_key=?
+                   GROUP BY candidate_id
+                   ORDER BY votes DESC, candidate_id ASC LIMIT 1""",
+                (role_key,)
+            ).fetchone()
+            if winner:
+                c.execute(
+                    """INSERT INTO world_national_positions
+                       (position_key, user_id, appointed_at, appointed_by)
+                       VALUES (?, ?, ?, 0)
+                       ON CONFLICT(position_key) DO UPDATE SET
+                       user_id=excluded.user_id, appointed_at=excluded.appointed_at,
+                       appointed_by=0""",
+                    (role_key, winner["candidate_id"], now or int(time.time()))
+                )
+                profile = c.execute(
+                    "SELECT full_name, username FROM players WHERE user_id=?",
+                    (winner["candidate_id"],)
+                ).fetchone()
+                holder = profile["full_name"] or (f"@{profile['username']}" if profile["username"] else str(winner["candidate_id"]))
+                return holder, winner["votes"]
+            return None, 0
